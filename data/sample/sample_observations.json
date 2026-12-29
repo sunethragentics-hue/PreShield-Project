@@ -1,0 +1,58 @@
+{
+  "observations": [
+    {
+      "observation_id": "b1eebc99-9c0b-4ef8-bb6d-6bb9bd380a22",
+      "timestamp": "2026-09-12T10:15:00Z",
+      "received_at": "2026-09-12T10:15:02Z",
+      "site_id": "SITE-001",
+      "source_id": "SIM",
+      "sensor_id": "RAIN-001",
+      "parameter": "rainfall",
+      "value": 52.4,
+      "unit": "mm/hr",
+      "quality_score": 0.99,
+      "reliability_score": 0.95,
+      "latitude": 12.9716,
+      "longitude": 77.5946,
+      "metadata": {
+        "status": "nominal"
+      }
+    },
+    {
+      "observation_id": "c2eebc99-9c0b-4ef8-bb6d-6bb9bd380a33",
+      "timestamp": "2026-09-12T10:15:00Z",
+      "received_at": "2026-09-12T10:15:03Z",
+      "site_id": "SITE-001",
+      "source_id": "SIM",
+      "sensor_id": "WATER-001",
+      "parameter": "water_level",
+      "value": 4.15,
+      "unit": "m",
+      "quality_score": 0.96,
+      "reliability_score": 0.92,
+      "latitude": 12.9718,
+      "longitude": 77.5948,
+      "metadata": {
+        "sensor_technology": "ultrasonic"
+      }
+    },
+    {
+      "observation_id": "d3eebc99-9c0b-4ef8-bb6d-6bb9bd380a44",
+      "timestamp": "2026-09-12T10:15:00Z",
+      "received_at": "2026-09-12T10:15:04Z",
+      "site_id": "SITE-001",
+      "source_id": "SIM",
+      "sensor_id": "SOIL-001",
+      "parameter": "soil_moisture",
+      "value": 84.5,
+      "unit": "%",
+      "quality_score": 0.94,
+      "reliability_score": 0.90,
+      "latitude": 12.9715,
+      "longitude": 77.5944,
+      "metadata": {
+        "depth_cm": 30
+      }
+    }
+  ]
+}

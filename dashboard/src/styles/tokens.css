@@ -1,0 +1,69 @@
+/* PRE-SHIELD Design System Tokens */
+:root {
+  /* Color Palette - Deep Slate Dark Theme */
+  --bg-app: #080c14;
+  --bg-surface: #0f172a;
+  --bg-card: rgba(15, 23, 42, 0.75);
+  --bg-card-hover: rgba(30, 41, 59, 0.85);
+  --bg-elevated: #1e293b;
+  --bg-input: #0b1120;
+  
+  /* Borders & Dividers */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-card: rgba(255, 255, 255, 0.12);
+  --border-active: rgba(56, 189, 248, 0.4);
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+  
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --text-inverse: #020617;
+
+  /* State Colors S0-S5 (Synthetic Prototype State Machine) */
+  --state-s0: #10b981; /* Emerald */
+  --state-s0-bg: rgba(16, 185, 129, 0.12);
+  --state-s1: #06b6d4; /* Cyan */
+  --state-s1-bg: rgba(6, 182, 212, 0.12);
+  --state-s2: #f59e0b; /* Amber */
+  --state-s2-bg: rgba(245, 158, 11, 0.12);
+  --state-s3: #f97316; /* Orange */
+  --state-s3-bg: rgba(249, 115, 22, 0.12);
+  --state-s4: #ef4444; /* Rose / Red */
+  --state-s4-bg: rgba(239, 68, 68, 0.12);
+  --state-s5: #a855f7; /* Purple */
+  --state-s5-bg: rgba(168, 85, 247, 0.12);
+
+  /* Status Colors */
+  --status-success: #10b981;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+  --status-info: #38bdf8;
+  --status-neutral: #64748b;
+
+  /* Sensor Channel Colors */
+  --sensor-rain: #38bdf8;
+  --sensor-rain-glow: rgba(56, 189, 248, 0.2);
+  --sensor-water: #06b6d4;
+  --sensor-water-glow: rgba(6, 182, 212, 0.2);
+  --sensor-soil: #10b981;
+  --sensor-soil-glow: rgba(16, 185, 129, 0.2);
+
+  /* Shadows & Glassmorphism */
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.5), 0 2px 4px -2px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.6), 0 4px 6px -4px rgba(0, 0, 0, 0.5);
+  --shadow-glow: 0 0 20px rgba(56, 189, 248, 0.15);
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-full: 9999px;
+
+  /* Transitions */
+  --transition-fast: 0.15s ease;
+  --transition-normal: 0.25s ease;
+}

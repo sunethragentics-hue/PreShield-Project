@@ -1,0 +1,19 @@
+{
+  "observation_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+  "timestamp": "2026-09-12T10:15:00Z",
+  "received_at": "2026-09-12T10:15:02Z",
+  "site_id": "SITE-001",
+  "source_id": "SIM",
+  "sensor_id": "RAIN-001",
+  "parameter": "rainfall",
+  "value": 48.2,
+  "unit": "mm/hr",
+  "quality_score": 0.98,
+  "reliability_score": 0.95,
+  "latitude": 12.9716,
+  "longitude": 77.5946,
+  "metadata": {
+    "gauge_type": "tipping_bucket",
+    "calibration_date": "2026-01-15"
+  }
+}
