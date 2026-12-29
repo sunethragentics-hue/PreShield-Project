@@ -1,8 +1,15 @@
 """Application configuration managed via Pydantic Settings."""
 
+import os
 from functools import lru_cache
 from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _default_database_url() -> str:
+    if os.environ.get("VERCEL"):
+        return "sqlite:////tmp/preshield.db"
+    return "postgresql://postgres:postgres@localhost:5432/preshield"
 
 
 class Settings(BaseSettings):
@@ -11,7 +18,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "PRE-SHIELD"
     APP_VERSION: str = "0.1.0"
     ENVIRONMENT: Literal["development", "testing", "staging", "production"] = "development"
-    DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/preshield"
+    DATABASE_URL: str = _default_database_url()
     LOG_LEVEL: str = "INFO"
     API_V1_STR: str = "/api/v1"
 

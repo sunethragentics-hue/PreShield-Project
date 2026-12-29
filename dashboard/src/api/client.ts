@@ -3,7 +3,15 @@
  * Software-only demonstration client connecting to FastAPI backend.
  */
 
-export const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
+const rawApiBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const isLocalhostUrl = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawApiBase);
+
+// In production on Vercel, route /api/* to the same-origin backend service
+// even if a committed .env contains localhost. Keep localhost in local dev.
+export const API_BASE =
+  import.meta.env.PROD && (!rawApiBase || isLocalhostUrl)
+    ? ''
+    : rawApiBase || 'http://127.0.0.1:8000';
 
 export class ApiError extends Error {
   public status: number;

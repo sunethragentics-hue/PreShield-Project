@@ -1,5 +1,6 @@
 """Database session and declarative base configuration."""
 
+import os
 from collections.abc import Generator
 from typing import Any
 from sqlalchemy import create_engine
@@ -8,8 +9,12 @@ from backend.app.core.config import get_settings
 
 settings = get_settings()
 
+database_url = settings.DATABASE_URL
+if os.environ.get("VERCEL") and database_url.startswith("sqlite:///./"):
+    database_url = "sqlite:////tmp/preshield.db"
+
 engine_kwargs: dict[str, Any] = {}
-if settings.DATABASE_URL.startswith("sqlite"):
+if database_url.startswith("sqlite"):
     engine_kwargs["connect_args"] = {"check_same_thread": False}
 else:
     engine_kwargs.update({
@@ -19,7 +24,7 @@ else:
     })
 
 engine = create_engine(
-    settings.DATABASE_URL,
+    database_url,
     **engine_kwargs,
 )
 
