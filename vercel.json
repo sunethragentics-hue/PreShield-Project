@@ -8,7 +8,8 @@
     },
     "dashboard": {
       "root": "dashboard",
-      "framework": "vite"
+      "framework": "vite",
+      "installCommand": "rm -rf node_modules && npm install"
     }
   },
   "rewrites": [
