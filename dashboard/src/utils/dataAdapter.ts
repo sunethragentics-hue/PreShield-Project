@@ -823,8 +823,9 @@ export function adaptLocationsData(
     });
   }
 
-  // Update target simulated location with live backend pipeline result and observations
-  if (pipelineResult || observations.length > 0) {
+  // Update target simulated location with live backend pipeline result ONLY if no local simulation override is active for it
+  const hasActiveOverride = Boolean(stationOverrides && stationOverrides[targetLocationId]);
+  if (!hasActiveOverride && (pipelineResult || observations.length > 0)) {
     const target = locations.find((l) => l.id === targetLocationId) || locations[0];
     const disaster = pipelineResult?.disaster_type || selectedDisasterType;
     const { severity, status, trend } = mapBackendStateToClient(pipelineResult?.state_assessment?.state);

@@ -4,7 +4,6 @@ import {
   fetchObservations,
   fetchScenarios,
   runScenario,
-  runDisasterDemo,
   fetchDisasterObservations,
   evaluateDisasterPipeline,
   ingestObservationBatch,
@@ -24,6 +23,7 @@ import type {
 import { adaptLocationsData } from '../utils/dataAdapter';
 import { formatTimeOfDay } from '../utils/formatters';
 import { buildPipelineResultForLocation, getSiteIdForLocationId } from '../utils/pipelineGenerator';
+import { PRIMARY_MONITORED_LOCATIONS } from '../data/indiaLocations';
 
 export interface CustomScenarioParams {
   disasterType: DisasterType;
@@ -162,13 +162,13 @@ export function useDisasterData(): UseDisasterDataReturn {
     if (isManual) setLoading(true);
     try {
       const [pipeRes, obsRes, scRes] = await Promise.all([
-        fetchLatestPipelineResult().catch((e) => {
-          console.warn('Pipeline fetch error, using baseline fallback:', e);
-          return null;
-        }),
-        fetchObservations('site-01', 50).catch(() => []),
-        fetchScenarios().catch(() => []),
+        fetchLatestPipelineResult().catch(() => null),
+        fetchObservations('site-01', 50).catch(() => null),
+        fetchScenarios().catch(() => null),
       ]);
+
+      const anySuccess = Boolean(pipeRes) || obsRes !== null || scRes !== null;
+      setConnected(anySuccess);
 
       if (pipeRes) {
         setRawPipelineResult(pipeRes);
@@ -176,12 +176,11 @@ export function useDisasterData(): UseDisasterDataReturn {
           setCurrentDisasterType(pipeRes.disaster_type);
         }
       }
-      setRawObservations(obsRes);
-      if (scRes.length > 0) setScenarios(scRes);
+      if (obsRes) setRawObservations(obsRes);
+      if (scRes && scRes.length > 0) setScenarios(scRes);
 
-      setConnected(true);
       setError(null);
-      setLastUpdated(new Date());
+      if (anySuccess) setLastUpdated(new Date());
     } catch (err: unknown) {
       setConnected(false);
       const msg = err instanceof Error ? err.message : 'Backend connection error';
@@ -205,247 +204,231 @@ export function useDisasterData(): UseDisasterDataReturn {
     return () => window.clearInterval(interval);
   }, [autoRefresh, simIsPlaying, refreshData]);
 
-  // Helper to map station ID to station name
+  // Helper to map station ID to real display city name
   const getStationShortName = useCallback((locId: string) => {
+    const known = PRIMARY_MONITORED_LOCATIONS.find((l) => l.id === locId);
+    if (known) return known.name;
     const map: Record<string, string> = {
-      'loc-bangalore': 'Bangalore',
-      'loc-mysore': 'Mysore',
+      'loc-bangalore': 'Bengaluru',
+      'loc-mysore': 'Mysuru',
       'loc-wayanad': 'Wayanad',
-      'loc-mangalore': 'Mangalore',
-      'loc-tumkur': 'Tumkur',
-      'loc-coorg': 'Coorg',
-      'loc-shimoga': 'Shimoga',
+      'loc-mangalore': 'Mangaluru',
+      'loc-tumkur': 'Tumakuru',
+      'loc-coorg': 'Kodagu',
+      'loc-shimoga': 'Shivamogga',
       'loc-hassan': 'Hassan',
       'loc-ooty': 'Ooty',
-      'loc-belgaum': 'Belgaum',
+      'loc-belgaum': 'Belagavi',
       'loc-udupi': 'Udupi',
-      'loc-chikmagalur': 'Chikmagalur',
+      'loc-chikmagalur': 'Chikkamagaluru',
     };
-    return map[locId] || 'Station';
+    return map[locId] || 'City';
   }, []);
 
-  // Execute a specific simulation step through real backend APIs & update state dynamically
+  // Keep a ref to latest connected status so simulation never stalls when backend is offline
+  const connectedRef = useRef<boolean>(connected);
+  useEffect(() => {
+    connectedRef.current = connected;
+  }, [connected]);
+
+  // Execute a specific simulation step INSTANTLY in UI (and sync backend non-blockingly if online)
   const executeSimulationStep = useCallback(
     async (step: number, disaster: DisasterType = simDisasterType, locId: string = simLocationId) => {
-      setActionLoading(true);
       setError(null);
-      try {
-        const siteId = getSiteIdForLocationId(locId);
+      const siteId = getSiteIdForLocationId(locId);
+      const knownCity = PRIMARY_MONITORED_LOCATIONS.find((l) => l.id === locId);
+      const locName = knownCity?.name || getStationShortName(locId);
 
-        // 1. Fetch synthetic observations for this step count from simulator
-        let obs: Observation[] = [];
-        try {
-          obs = await fetchDisasterObservations(disaster, siteId, step);
-        } catch {
-          obs = [];
-        }
+      setCurrentDisasterType(disaster);
+      setSimDisasterType(disaster);
+      setSimStep(step);
+      setSelectedLocationId(locId);
+      setSimLocationId(locId);
 
-        // 2. Evaluate analytical pipeline
-        let pipeRes: PipelineResult | null = null;
-        try {
-          pipeRes = await evaluateDisasterPipeline(disaster, siteId, obs);
-        } catch {
-          try {
-            pipeRes = await runDisasterDemo(disaster, siteId, step);
-          } catch {
-            pipeRes = null;
-          }
-        }
+      // Build deterministic, realistic step telemetry immediately (0ms lag!)
+      let targetSeverity: SeverityLevel = 'NORMAL';
+      let statusLabel = 'NORMAL';
+      let trend: 'Rising' | 'Stable' = 'Stable';
+      let explanation = '';
+      let sensorTelemetry: MonitoredLocation['sensors'] = [];
+      let affectedSensors: string[] = [];
 
-        setRawObservations(obs);
-        setCurrentDisasterType(disaster);
-        setSimStep(step);
-        setSelectedLocationId(locId);
-
-        // 3. Determine severity and parameters for this step
-        let targetSeverity: SeverityLevel = 'NORMAL';
-        let statusLabel = 'NORMAL';
-        let trend: 'Rising' | 'Stable' = 'Stable';
-        let explanation = '';
-        let sensorTelemetry: MonitoredLocation['sensors'] = [];
-        let affectedSensors: string[] = [];
-
-        if (step === 1) {
-          targetSeverity = 'NORMAL';
-          statusLabel = 'NORMAL';
-          trend = 'Stable';
-          explanation = 'Telemetry values steady within standard baseline variance.';
-          if (disaster === 'FLOOD') {
-            sensorTelemetry = [
-              { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 6.2, unit: 'mm', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [5.8, 6.0, 6.2], status: 'NORMAL' },
-              { id: `s-${locId}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: 1.2, unit: 'm', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [1.1, 1.2, 1.2], status: 'NORMAL' },
-              { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 38.0, unit: '%', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [36, 37, 38], status: 'NORMAL' },
-            ];
-          } else if (disaster === 'LANDSLIDE') {
-            sensorTelemetry = [
-              { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 5.0, unit: 'mm', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [4.5, 4.8, 5.0], status: 'NORMAL' },
-              { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 42.0, unit: '%', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [40, 41, 42], status: 'NORMAL' },
-              { id: `s-${locId}-tilt`, name: 'Ground Tilt', parameterKey: 'ground_tilt', currentValue: 0.6, unit: 'deg', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [0.5, 0.6, 0.6], status: 'NORMAL' },
-            ];
-          } else {
-            sensorTelemetry = [
-              { id: `s-${locId}-accel`, name: 'Ground Acceleration', parameterKey: 'ground_acceleration', currentValue: 0.02, unit: 'g', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [0.01, 0.02], status: 'NORMAL' },
-              { id: `s-${locId}-vib`, name: 'Seismic Vibration', parameterKey: 'seismic_vibration', currentValue: 0.12, unit: 'mm/s', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [0.08, 0.12], status: 'NORMAL' },
-            ];
-          }
-        } else if (step === 2) {
-          targetSeverity = 'MONITORING';
-          statusLabel = 'ADVISORY';
-          trend = 'Rising';
-          explanation = 'Early precipitation/seismic uptick detected. Pre-alert advisory initiated.';
-          affectedSensors = disaster === 'FLOOD' ? ['Rainfall'] : disaster === 'LANDSLIDE' ? ['Soil Moisture'] : ['Ground Acceleration'];
-          if (disaster === 'FLOOD') {
-            sensorTelemetry = [
-              { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 18.5, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [6.2, 12.0, 18.5], status: 'MONITORING' },
-              { id: `s-${locId}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: 2.1, unit: 'm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [1.2, 1.6, 2.1], status: 'NORMAL' },
-              { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 54.0, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [38, 46, 54], status: 'NORMAL' },
-            ];
-          } else if (disaster === 'LANDSLIDE') {
-            sensorTelemetry = [
-              { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 18.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [5.0, 11.0, 18.0], status: 'NORMAL' },
-              { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 56.0, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [42, 49, 56], status: 'MONITORING' },
-              { id: `s-${locId}-tilt`, name: 'Ground Tilt', parameterKey: 'ground_tilt', currentValue: 1.2, unit: 'deg', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [0.6, 0.9, 1.2], status: 'NORMAL' },
-            ];
-          } else {
-            sensorTelemetry = [
-              { id: `s-${locId}-accel`, name: 'Ground Acceleration', parameterKey: 'ground_acceleration', currentValue: 0.06, unit: 'g', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [0.02, 0.04, 0.06], status: 'MONITORING' },
-              { id: `s-${locId}-vib`, name: 'Seismic Vibration', parameterKey: 'seismic_vibration', currentValue: 0.35, unit: 'mm/s', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [0.12, 0.22, 0.35], status: 'NORMAL' },
-            ];
-          }
-        } else if (step === 3) {
-          targetSeverity = 'WARNING';
-          statusLabel = 'WARNING';
-          trend = 'Rising';
-          explanation = 'Hydrological safety thresholds breached. Rapid accumulation observed. Action window: ~90 min.';
-          affectedSensors = disaster === 'FLOOD' ? ['Rainfall', 'Water Level'] : disaster === 'LANDSLIDE' ? ['Rainfall', 'Soil Moisture', 'Ground Tilt'] : ['Ground Acceleration', 'Seismic Vibration'];
-          if (disaster === 'FLOOD') {
-            sensorTelemetry = [
-              { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 36.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [12, 22, 36], status: 'WARNING' },
-              { id: `s-${locId}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: 3.1, unit: 'm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [1.6, 2.3, 3.1], status: 'WARNING' },
-              { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 72.0, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [46, 58, 72], status: 'NORMAL' },
-            ];
-          } else if (disaster === 'LANDSLIDE') {
-            sensorTelemetry = [
-              { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 32.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [10, 20, 32], status: 'WARNING' },
-              { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 74.0, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [48, 62, 74], status: 'WARNING' },
-              { id: `s-${locId}-tilt`, name: 'Ground Tilt', parameterKey: 'ground_tilt', currentValue: 2.4, unit: 'deg', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [0.8, 1.5, 2.4], status: 'NORMAL' },
-            ];
-          } else {
-            sensorTelemetry = [
-              { id: `s-${locId}-accel`, name: 'Ground Acceleration', parameterKey: 'ground_acceleration', currentValue: 0.14, unit: 'g', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.04, 0.08, 0.14], status: 'WARNING' },
-              { id: `s-${locId}-vib`, name: 'Seismic Vibration', parameterKey: 'seismic_vibration', currentValue: 0.82, unit: 'mm/s', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.2, 0.5, 0.82], status: 'WARNING' },
-            ];
-          }
+      if (step === 1) {
+        targetSeverity = 'NORMAL';
+        statusLabel = 'NORMAL';
+        trend = 'Stable';
+        explanation = 'All readings are normal right now.';
+        if (disaster === 'FLOOD') {
+          sensorTelemetry = [
+            { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 6.0, unit: 'mm', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [5.2, 5.5, 5.8, 6.0], status: 'NORMAL' },
+            { id: `s-${locId}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: 1.2, unit: 'm', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [1.1, 1.1, 1.2, 1.2], status: 'NORMAL' },
+            { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 38, unit: '%', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [35, 36, 37, 38], status: 'NORMAL' },
+          ];
+        } else if (disaster === 'LANDSLIDE') {
+          sensorTelemetry = [
+            { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 5.0, unit: 'mm', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [4.5, 4.7, 4.9, 5.0], status: 'NORMAL' },
+            { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 40, unit: '%', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [38, 39, 40, 40], status: 'NORMAL' },
+            { id: `s-${locId}-tilt`, name: 'Ground Tilt', parameterKey: 'ground_tilt', currentValue: 0.6, unit: 'deg', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [0.5, 0.5, 0.6, 0.6], status: 'NORMAL' },
+          ];
         } else {
-          // step === 4: Critical
-          targetSeverity = 'CRITICAL';
-          statusLabel = 'CRITICAL';
-          trend = 'Rising';
-          explanation = 'Severe anomalous surge across all primary sensors. Immediate pre-disaster action window active (~45 min).';
-          affectedSensors = disaster === 'FLOOD' ? ['Rainfall', 'Water Level', 'Soil Moisture'] : disaster === 'LANDSLIDE' ? ['Soil Moisture', 'Ground Tilt', 'Rainfall'] : ['Ground Acceleration', 'Seismic Vibration'];
-          if (disaster === 'FLOOD') {
-            sensorTelemetry = [
-              { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 58.5, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [18, 32, 45, 58.5], status: 'CRITICAL' },
-              { id: `s-${locId}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: 4.2, unit: 'm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [2.1, 2.9, 3.6, 4.2], status: 'CRITICAL' },
-              { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 86.0, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [54, 68, 77, 86], status: 'CRITICAL' },
-            ];
-          } else if (disaster === 'LANDSLIDE') {
-            sensorTelemetry = [
-              { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 48.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [16, 28, 38, 48], status: 'CRITICAL' },
-              { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 88.0, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [56, 68, 79, 88], status: 'CRITICAL' },
-              { id: `s-${locId}-tilt`, name: 'Ground Tilt', parameterKey: 'ground_tilt', currentValue: 4.1, unit: 'deg', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [1.2, 2.1, 3.1, 4.1], status: 'CRITICAL' },
-            ];
-          } else {
-            sensorTelemetry = [
-              { id: `s-${locId}-accel`, name: 'Ground Acceleration', parameterKey: 'ground_acceleration', currentValue: 0.32, unit: 'g', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.06, 0.14, 0.22, 0.32], status: 'CRITICAL' },
-              { id: `s-${locId}-vib`, name: 'Seismic Vibration', parameterKey: 'seismic_vibration', currentValue: 1.65, unit: 'mm/s', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.35, 0.75, 1.2, 1.65], status: 'CRITICAL' },
-            ];
-          }
+          sensorTelemetry = [
+            { id: `s-${locId}-accel`, name: 'Ground Acceleration', parameterKey: 'ground_acceleration', currentValue: 0.02, unit: 'g', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [0.01, 0.02, 0.02, 0.02], status: 'NORMAL' },
+            { id: `s-${locId}-vib`, name: 'Seismic Vibration', parameterKey: 'seismic_vibration', currentValue: 0.14, unit: 'mm/s', trend: 'STABLE', trendLabel: 'Stable', isAnomaly: false, history: [0.1, 0.12, 0.13, 0.14], status: 'NORMAL' },
+          ];
         }
-
-        // 4. Ensure pipeline result is generated and stored
-        if (!pipeRes) {
-          pipeRes = buildPipelineResultForLocation({
-            id: locId,
-            siteId,
-            name: getStationShortName(locId),
-            shortName: getStationShortName(locId),
-            region: 'Regional Mesh',
-            latitude: 12.97,
-            longitude: 77.59,
-            disasterType: disaster,
-            severity: targetSeverity,
-            status: statusLabel,
-            lastUpdated: new Date().toISOString(),
-            sensors: sensorTelemetry,
-            affectedSensors,
-            trend,
-            anomalyDetected: targetSeverity === 'CRITICAL' || targetSeverity === 'WARNING',
-            anomalyCount: affectedSensors.length,
-            evidenceCoverage: 100,
-            explanation,
-            whyExplanation: explanation,
-          });
+      } else if (step === 2) {
+        targetSeverity = 'MONITORING';
+        statusLabel = 'ADVISORY';
+        trend = 'Rising';
+        explanation = 'Conditions are starting to rise. Stay alert.';
+        affectedSensors = disaster === 'FLOOD' ? ['Rainfall'] : disaster === 'LANDSLIDE' ? ['Soil Moisture'] : ['Ground Acceleration'];
+        if (disaster === 'FLOOD') {
+          sensorTelemetry = [
+            { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 19.5, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [6.0, 10.5, 15.0, 19.5], status: 'MONITORING' },
+            { id: `s-${locId}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: 2.1, unit: 'm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [1.2, 1.5, 1.8, 2.1], status: 'MONITORING' },
+            { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 55, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [38, 44, 50, 55], status: 'MONITORING' },
+          ];
+        } else if (disaster === 'LANDSLIDE') {
+          sensorTelemetry = [
+            { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 18.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [5.0, 9.5, 14.0, 18.0], status: 'MONITORING' },
+            { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 58, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [40, 46, 52, 58], status: 'MONITORING' },
+            { id: `s-${locId}-tilt`, name: 'Ground Tilt', parameterKey: 'ground_tilt', currentValue: 1.3, unit: 'deg', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [0.6, 0.8, 1.0, 1.3], status: 'MONITORING' },
+          ];
+        } else {
+          sensorTelemetry = [
+            { id: `s-${locId}-accel`, name: 'Ground Acceleration', parameterKey: 'ground_acceleration', currentValue: 0.06, unit: 'g', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [0.02, 0.03, 0.05, 0.06], status: 'MONITORING' },
+            { id: `s-${locId}-vib`, name: 'Seismic Vibration', parameterKey: 'seismic_vibration', currentValue: 0.38, unit: 'mm/s', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [0.14, 0.22, 0.3, 0.38], status: 'MONITORING' },
+          ];
         }
-        setRawPipelineResult(pipeRes);
-
-        // Update station override in state with full rawResult
-        const stationOverride: Partial<MonitoredLocation> = {
-          id: locId,
-          siteId,
-          disasterType: disaster,
-          severity: targetSeverity,
-          status: statusLabel,
-          trend,
-          sensors: sensorTelemetry,
-          affectedSensors,
-          anomalyDetected: targetSeverity === 'CRITICAL' || targetSeverity === 'WARNING',
-          anomalyCount: targetSeverity === 'CRITICAL' ? 3 : targetSeverity === 'WARNING' ? 2 : targetSeverity === 'MONITORING' ? 1 : 0,
-          explanation,
-          whyExplanation: explanation,
-          lastUpdated: new Date().toISOString(),
-          rawResult: pipeRes,
-        };
-
-        setStationOverrides((prev) => ({
-          ...prev,
-          [locId]: stationOverride,
-        }));
-
-        // 5. Append Live Data Log to History
-        const locName = getStationShortName(locId);
-        const sensorSummary = sensorTelemetry.map((s) => `${s.name}: ${s.currentValue}${s.unit}`).join(', ');
-        const stepState = step === 1 ? 'S0 (Baseline)' : step === 2 ? 'S1 (Advisory)' : step === 3 ? 'S3 (Warning)' : 'S4 (Critical)';
-
-        const newLog: HistoryEvent = {
-          id: `sim-log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-          time: formatTimeOfDay(new Date()),
-          timestamp: new Date().toISOString(),
-          location: locName,
-          locationId: locId,
-          event: disaster === 'FLOOD' ? 'Flood' : disaster === 'EARTHQUAKE' ? 'Earthquake' : 'Landslide',
-          disasterType: disaster,
-          status: step === 1 ? 'Normal' : step === 2 ? 'Advisory' : step === 3 ? 'Warning' : 'Critical',
-          severity: targetSeverity,
-          trend,
-          description: `${sensorSummary} | State: ${stepState} | ${explanation}`,
-        };
-
-        setDynamicHistory((prev) => [newLog, ...prev.slice(0, 49)]);
-
-        // 6. Ingest canonical observations into backend database
-        if (obs.length > 0) {
-          ingestObservationBatch(obs).catch((e) => {
-            console.warn('Backend observation batch persistence note:', e);
-          });
+      } else if (step === 3) {
+        targetSeverity = 'WARNING';
+        statusLabel = 'WARNING';
+        trend = 'Rising';
+        explanation = 'Risk is rising fast. Early alert sent with ~45 min head start.';
+        affectedSensors = disaster === 'FLOOD' ? ['Rainfall', 'Water Level'] : disaster === 'LANDSLIDE' ? ['Rainfall', 'Soil Moisture', 'Ground Tilt'] : ['Ground Acceleration', 'Seismic Vibration'];
+        if (disaster === 'FLOOD') {
+          sensorTelemetry = [
+            { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 38.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [6.0, 19.5, 29.0, 38.0], status: 'WARNING' },
+            { id: `s-${locId}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: 3.1, unit: 'm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [1.2, 2.1, 2.6, 3.1], status: 'WARNING' },
+            { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 73, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: false, history: [38, 55, 64, 73], status: 'WARNING' },
+          ];
+        } else if (disaster === 'LANDSLIDE') {
+          sensorTelemetry = [
+            { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 32.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [5.0, 18.0, 25.0, 32.0], status: 'WARNING' },
+            { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 75, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [40, 58, 67, 75], status: 'WARNING' },
+            { id: `s-${locId}-tilt`, name: 'Ground Tilt', parameterKey: 'ground_tilt', currentValue: 2.5, unit: 'deg', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.6, 1.3, 1.9, 2.5], status: 'WARNING' },
+          ];
+        } else {
+          sensorTelemetry = [
+            { id: `s-${locId}-accel`, name: 'Ground Acceleration', parameterKey: 'ground_acceleration', currentValue: 0.14, unit: 'g', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.02, 0.06, 0.1, 0.14], status: 'WARNING' },
+            { id: `s-${locId}-vib`, name: 'Seismic Vibration', parameterKey: 'seismic_vibration', currentValue: 0.85, unit: 'mm/s', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.14, 0.38, 0.62, 0.85], status: 'WARNING' },
+          ];
         }
+      } else {
+        targetSeverity = 'CRITICAL';
+        statusLabel = 'CRITICAL';
+        trend = 'Rising';
+        explanation = 'Danger level reached. People were already warned early.';
+        affectedSensors = disaster === 'FLOOD' ? ['Rainfall', 'Water Level', 'Soil Moisture'] : disaster === 'LANDSLIDE' ? ['Soil Moisture', 'Ground Tilt', 'Rainfall'] : ['Ground Acceleration', 'Seismic Vibration'];
+        if (disaster === 'FLOOD') {
+          sensorTelemetry = [
+            { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 64.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [6.0, 19.5, 38.0, 64.0], status: 'CRITICAL' },
+            { id: `s-${locId}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: 4.3, unit: 'm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [1.2, 2.1, 3.1, 4.3], status: 'CRITICAL' },
+            { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 88, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [38, 55, 73, 88], status: 'CRITICAL' },
+          ];
+        } else if (disaster === 'LANDSLIDE') {
+          sensorTelemetry = [
+            { id: `s-${locId}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: 52.0, unit: 'mm', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [5.0, 18.0, 32.0, 52.0], status: 'CRITICAL' },
+            { id: `s-${locId}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: 90, unit: '%', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [40, 58, 75, 90], status: 'CRITICAL' },
+            { id: `s-${locId}-tilt`, name: 'Ground Tilt', parameterKey: 'ground_tilt', currentValue: 4.2, unit: 'deg', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.6, 1.3, 2.5, 4.2], status: 'CRITICAL' },
+          ];
+        } else {
+          sensorTelemetry = [
+            { id: `s-${locId}-accel`, name: 'Ground Acceleration', parameterKey: 'ground_acceleration', currentValue: 0.32, unit: 'g', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.02, 0.06, 0.14, 0.32], status: 'CRITICAL' },
+            { id: `s-${locId}-vib`, name: 'Seismic Vibration', parameterKey: 'seismic_vibration', currentValue: 1.65, unit: 'mm/s', trend: 'RISING', trendLabel: 'Rising', isAnomaly: true, history: [0.14, 0.38, 0.85, 1.65], status: 'CRITICAL' },
+          ];
+        }
+      }
 
-        setConnected(true);
-        setLastUpdated(new Date());
-      } catch (err: unknown) {
-        console.warn('Simulation execution note:', err);
-      } finally {
-        setActionLoading(false);
+      const pipeRes = buildPipelineResultForLocation({
+        id: locId,
+        siteId,
+        name: locName,
+        shortName: locName,
+        region: knownCity?.state || 'India',
+        latitude: knownCity?.latitude ?? 12.97,
+        longitude: knownCity?.longitude ?? 77.59,
+        disasterType: disaster,
+        severity: targetSeverity,
+        status: statusLabel,
+        lastUpdated: new Date().toISOString(),
+        sensors: sensorTelemetry,
+        affectedSensors,
+        trend,
+        anomalyDetected: targetSeverity === 'CRITICAL' || targetSeverity === 'WARNING',
+        anomalyCount: affectedSensors.length,
+        evidenceCoverage: 100,
+        explanation,
+        whyExplanation: explanation,
+      });
+
+      const stationOverride: Partial<MonitoredLocation> = {
+        id: locId,
+        siteId,
+        name: locName,
+        shortName: locName,
+        region: knownCity?.state || 'India',
+        latitude: knownCity?.latitude ?? 12.97,
+        longitude: knownCity?.longitude ?? 77.59,
+        disasterType: disaster,
+        severity: targetSeverity,
+        status: statusLabel,
+        trend,
+        sensors: sensorTelemetry,
+        affectedSensors,
+        anomalyDetected: targetSeverity === 'CRITICAL' || targetSeverity === 'WARNING',
+        anomalyCount: affectedSensors.length,
+        explanation,
+        whyExplanation: explanation,
+        lastUpdated: new Date().toISOString(),
+        rawResult: pipeRes,
+      };
+
+      setStationOverrides((prev) => ({
+        ...prev,
+        [locId]: stationOverride,
+      }));
+      setRawPipelineResult(pipeRes);
+
+      const newLog: HistoryEvent = {
+        id: `sim-log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        time: formatTimeOfDay(new Date()),
+        timestamp: new Date().toISOString(),
+        location: locName,
+        locationId: locId,
+        event: disaster === 'FLOOD' ? 'Flood' : disaster === 'EARTHQUAKE' ? 'Quake' : 'Landslide',
+        disasterType: disaster,
+        status: step === 1 ? 'Safe' : step === 2 ? 'Watch' : step === 3 ? 'Warning' : 'Danger',
+        severity: targetSeverity,
+        trend,
+        description: explanation,
+      };
+      setDynamicHistory((prev) => [newLog, ...prev.slice(0, 49)]);
+      setLastUpdated(new Date());
+
+      // Non-blocking backend sync only when FastAPI is actually connected
+      if (connectedRef.current) {
+        fetchDisasterObservations(disaster, siteId, step)
+          .then((obs) => {
+            if (obs.length > 0) {
+              return Promise.all([
+                evaluateDisasterPipeline(disaster, siteId, obs).catch(() => null),
+                ingestObservationBatch(obs).catch(() => null),
+              ]);
+            }
+            return null;
+          })
+          .catch(() => null);
       }
     },
     [simDisasterType, simLocationId, getStationShortName]
@@ -461,7 +444,6 @@ export function useDisasterData(): UseDisasterDataReturn {
 
         let targetSeverity: SeverityLevel = 'NORMAL';
         let statusLabel = 'NORMAL';
-        let stateCode = 'S0';
         let explanation = '';
         let rainVal = rainfall ?? (disasterType === 'FLOOD' ? 6.2 : 5.0);
         let waterVal = waterLevel ?? 1.2;
@@ -472,7 +454,6 @@ export function useDisasterData(): UseDisasterDataReturn {
         if (severityPreset === 'CRITICAL') {
           targetSeverity = 'CRITICAL';
           statusLabel = 'CRITICAL';
-          stateCode = 'S4';
           rainVal = rainfall ?? 58.0;
           waterVal = waterLevel ?? 4.2;
           soilVal = soilMoisture ?? 86.0;
@@ -482,7 +463,6 @@ export function useDisasterData(): UseDisasterDataReturn {
         } else if (severityPreset === 'WARNING') {
           targetSeverity = 'WARNING';
           statusLabel = 'WARNING';
-          stateCode = 'S3';
           rainVal = rainfall ?? 36.0;
           waterVal = waterLevel ?? 3.1;
           soilVal = soilMoisture ?? 72.0;
@@ -492,7 +472,6 @@ export function useDisasterData(): UseDisasterDataReturn {
         } else if (severityPreset === 'ADVISORY') {
           targetSeverity = 'MONITORING';
           statusLabel = 'ADVISORY';
-          stateCode = 'S1';
           rainVal = rainfall ?? 18.0;
           waterVal = waterLevel ?? 2.1;
           soilVal = soilMoisture ?? 54.0;
@@ -502,7 +481,6 @@ export function useDisasterData(): UseDisasterDataReturn {
         } else if (severityPreset === 'BASELINE') {
           targetSeverity = 'NORMAL';
           statusLabel = 'NORMAL';
-          stateCode = 'S0';
           rainVal = rainfall ?? 6.0;
           waterVal = waterLevel ?? 1.2;
           soilVal = soilMoisture ?? 36.0;
@@ -510,34 +488,42 @@ export function useDisasterData(): UseDisasterDataReturn {
           accelVal = groundAcceleration ?? 0.02;
           explanation = 'Station telemetry returned to baseline nominal parameters.';
         } else {
-          // Dynamic calculation from raw sliders
-          const isCritical =
-            rainVal >= 42 || waterVal >= 3.6 || soilVal >= 80 || tiltVal >= 3.2 || accelVal >= 0.22;
-          const isWarning =
-            rainVal >= 25 || waterVal >= 2.6 || soilVal >= 65 || tiltVal >= 1.8 || accelVal >= 0.10;
-          const isAdvisory =
-            rainVal >= 14 || waterVal >= 1.9 || soilVal >= 50 || tiltVal >= 1.0 || accelVal >= 0.04;
+          // Evaluate severity strictly using parameters that belong to the active hazard
+          let isCritical = false;
+          let isWarning = false;
+          let isAdvisory = false;
+
+          if (disasterType === 'FLOOD') {
+            isCritical = rainVal >= 45 || waterVal >= 3.6 || soilVal >= 80;
+            isWarning = rainVal >= 25 || waterVal >= 2.6 || soilVal >= 65;
+            isAdvisory = rainVal >= 14 || waterVal >= 1.9 || soilVal >= 50;
+          } else if (disasterType === 'LANDSLIDE') {
+            isCritical = rainVal >= 40 || soilVal >= 82 || tiltVal >= 3.2;
+            isWarning = rainVal >= 22 || soilVal >= 68 || tiltVal >= 1.8;
+            isAdvisory = rainVal >= 13 || soilVal >= 52 || tiltVal >= 1.0;
+          } else {
+            // EARTHQUAKE
+            isCritical = accelVal >= 0.22;
+            isWarning = accelVal >= 0.10;
+            isAdvisory = accelVal >= 0.04;
+          }
 
           if (isCritical) {
             targetSeverity = 'CRITICAL';
             statusLabel = 'CRITICAL';
-            stateCode = 'S4';
-            explanation = 'Custom scenario sensor parameters exceed critical hazard boundary. Immediate intervention window active.';
+            explanation = 'Danger level reached. Act right now to stay safe.';
           } else if (isWarning) {
             targetSeverity = 'WARNING';
             statusLabel = 'WARNING';
-            stateCode = 'S3';
-            explanation = 'Custom parameters breached early warning threshold. Predictive action window active.';
+            explanation = 'Risk is rising fast. Get ready now.';
           } else if (isAdvisory) {
             targetSeverity = 'MONITORING';
             statusLabel = 'ADVISORY';
-            stateCode = 'S1';
-            explanation = 'Custom parameters within early advisory margin.';
+            explanation = 'Conditions are rising. Stay alert.';
           } else {
             targetSeverity = 'NORMAL';
             statusLabel = 'NORMAL';
-            stateCode = 'S0';
-            explanation = 'Custom parameters operate within standard baseline variance.';
+            explanation = 'All readings are normal right now.';
           }
         }
 
@@ -571,56 +557,41 @@ export function useDisasterData(): UseDisasterDataReturn {
         }
 
         const siteId = getSiteIdForLocationId(locationId);
-        let customPipeRes: PipelineResult | null = null;
-        try {
-          const nowStr = new Date().toISOString();
-          const customObs: Observation[] = sensors.map((s, idx) => ({
-            observation_id: `obs-custom-${siteId}-${s.parameterKey}-${idx}`,
-            site_id: siteId,
-            sensor_id: s.id,
-            source_id: 'SIMULATOR',
-            parameter: s.parameterKey as any,
-            value: s.currentValue,
-            unit: s.unit,
-            timestamp: new Date(Date.now() - (sensors.length - idx) * 60 * 1000).toISOString(),
-            received_at: nowStr,
-            quality_score: 1.0,
-            reliability_score: 1.0,
-          }));
-          customPipeRes = await evaluateDisasterPipeline(disasterType, siteId, customObs);
-        } catch {
-          customPipeRes = null;
-        }
+        const knownCity = PRIMARY_MONITORED_LOCATIONS.find((l) => l.id === locationId);
+        const locName = knownCity?.name || getStationShortName(locationId);
 
-        if (!customPipeRes) {
-          customPipeRes = buildPipelineResultForLocation({
-            id: locationId,
-            siteId,
-            name: getStationShortName(locationId),
-            shortName: getStationShortName(locationId),
-            region: 'Regional Mesh',
-            latitude: 12.97,
-            longitude: 77.59,
-            disasterType,
-            severity: targetSeverity,
-            status: statusLabel,
-            lastUpdated: new Date().toISOString(),
-            sensors,
-            affectedSensors,
-            trend,
-            anomalyDetected: isSevere,
-            anomalyCount: affectedSensors.length,
-            evidenceCoverage: 100,
-            explanation,
-            whyExplanation: explanation,
-          });
-        }
+        const customPipeRes = buildPipelineResultForLocation({
+          id: locationId,
+          siteId,
+          name: locName,
+          shortName: locName,
+          region: knownCity?.state || 'India',
+          latitude: knownCity?.latitude ?? 12.97,
+          longitude: knownCity?.longitude ?? 77.59,
+          disasterType,
+          severity: targetSeverity,
+          status: statusLabel,
+          lastUpdated: new Date().toISOString(),
+          sensors,
+          affectedSensors,
+          trend,
+          anomalyDetected: isSevere,
+          anomalyCount: affectedSensors.length,
+          evidenceCoverage: 100,
+          explanation,
+          whyExplanation: explanation,
+        });
 
         setRawPipelineResult(customPipeRes);
 
         const override: Partial<MonitoredLocation> = {
           id: locationId,
           siteId,
+          name: locName,
+          shortName: locName,
+          region: knownCity?.state || 'India',
+          latitude: knownCity?.latitude ?? 12.97,
+          longitude: knownCity?.longitude ?? 77.59,
           disasterType,
           severity: targetSeverity,
           status: statusLabel,
@@ -640,26 +611,46 @@ export function useDisasterData(): UseDisasterDataReturn {
           [locationId]: override,
         }));
 
+        // Keep step indicator in sync with preset / calculated severity
+        setSimStep(
+          targetSeverity === 'CRITICAL' ? 4 : targetSeverity === 'WARNING' ? 3 : targetSeverity === 'MONITORING' ? 2 : 1
+        );
         setSelectedLocationId(locationId);
         setSimLocationId(locationId);
         setSimDisasterType(disasterType);
+        setCurrentDisasterType(disasterType);
+
+        if (connectedRef.current) {
+          const nowStr = new Date().toISOString();
+          const customObs: Observation[] = sensors.map((s, idx) => ({
+            observation_id: `obs-custom-${siteId}-${s.parameterKey}-${idx}`,
+            site_id: siteId,
+            sensor_id: s.id,
+            source_id: 'SIMULATOR',
+            parameter: s.parameterKey as Observation['parameter'],
+            value: s.currentValue,
+            unit: s.unit,
+            timestamp: new Date(Date.now() - (sensors.length - idx) * 60 * 1000).toISOString(),
+            received_at: nowStr,
+            quality_score: 1.0,
+            reliability_score: 1.0,
+          }));
+          evaluateDisasterPipeline(disasterType, siteId, customObs).catch(() => null);
+        }
 
         // Prepend Live Data Log
-        const locName = getStationShortName(locationId);
-        const sensorSummary = sensors.map((s) => `${s.name}: ${s.currentValue}${s.unit}`).join(', ');
-
         const newLog: HistoryEvent = {
-          id: `custom-log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+          id: `custom-log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           time: formatTimeOfDay(new Date()),
           timestamp: new Date().toISOString(),
           location: locName,
           locationId,
-          event: disasterType === 'FLOOD' ? 'Flood' : disasterType === 'EARTHQUAKE' ? 'Earthquake' : 'Landslide',
+          event: disasterType === 'FLOOD' ? 'Flood' : disasterType === 'EARTHQUAKE' ? 'Quake' : 'Landslide',
           disasterType,
-          status: statusLabel,
+          status: targetSeverity === 'CRITICAL' ? 'Danger' : targetSeverity === 'WARNING' ? 'Warning' : targetSeverity === 'MONITORING' ? 'Watch' : 'Safe',
           severity: targetSeverity,
           trend,
-          description: `${sensorSummary} | State: ${stateCode} | ${explanation}`,
+          description: explanation,
         };
 
         setDynamicHistory((prev) => [newLog, ...prev.slice(0, 49)]);
@@ -699,11 +690,10 @@ export function useDisasterData(): UseDisasterDataReturn {
 
   // Simulation Player controls
   const playSimulation = () => {
-    setSimIsPlaying(true);
     if (simStep >= simMaxSteps) {
-      setSimStep(1);
-      executeSimulationStep(1);
+      executeSimulationStep(1, simDisasterType, simLocationId);
     }
+    setSimIsPlaying(true);
   };
 
   const pauseSimulation = () => {
@@ -712,41 +702,40 @@ export function useDisasterData(): UseDisasterDataReturn {
 
   const stepForwardSimulation = async () => {
     const nextStep = simStep >= simMaxSteps ? 1 : simStep + 1;
-    await executeSimulationStep(nextStep);
+    await executeSimulationStep(nextStep, simDisasterType, simLocationId);
   };
 
   const stepBackwardSimulation = async () => {
     const prevStep = simStep <= 1 ? 1 : simStep - 1;
-    await executeSimulationStep(prevStep);
+    await executeSimulationStep(prevStep, simDisasterType, simLocationId);
   };
 
   const resetSimulation = async () => {
     setSimIsPlaying(false);
-    await executeSimulationStep(1);
+    await executeSimulationStep(1, simDisasterType, simLocationId);
   };
 
   const jumpToSimulationStep = async (step: number) => {
     setSimIsPlaying(false);
-    await executeSimulationStep(step);
+    await executeSimulationStep(step, simDisasterType, simLocationId);
   };
 
-  // Live simulation ticker effect
+  // Live simulation ticker effect (smooth 1.9s per stage)
   useEffect(() => {
     if (!simIsPlaying) return;
 
-    const delay = Math.max(1000, 2400 / simSpeed);
-    const timer = window.setTimeout(async () => {
+    const delay = Math.max(900, 1900 / simSpeed);
+    const timer = window.setTimeout(() => {
       if (!isPlayingRef.current) return;
       if (simStep < simMaxSteps) {
-        await executeSimulationStep(simStep + 1);
+        executeSimulationStep(simStep + 1, simDisasterType, simLocationId);
       } else {
-        // Reached end step, pause
         setSimIsPlaying(false);
       }
     }, delay);
 
     return () => window.clearTimeout(timer);
-  }, [simIsPlaying, simStep, simSpeed, executeSimulationStep]);
+  }, [simIsPlaying, simStep, simSpeed, simDisasterType, simLocationId, executeSimulationStep]);
 
   // Trigger Disaster Demo (Quick One-Click)
   const triggerDisasterDemo = async (type: DisasterType, stepCount: number = 4) => {
@@ -808,10 +797,43 @@ export function useDisasterData(): UseDisasterDataReturn {
     });
   }, [adapted.locations, filterDisaster, filterSeverity]);
 
-  // Selected location
+  // Selected location (returns real city data even for cities outside the base 12)
   const selectedLocation = useMemo(() => {
     if (!selectedLocationId) return adapted.locations[0] || null;
-    return adapted.locations.find((l) => l.id === selectedLocationId) || adapted.locations[0] || null;
+    const found = adapted.locations.find((l) => l.id === selectedLocationId);
+    if (found) return found;
+    const city = PRIMARY_MONITORED_LOCATIONS.find((c) => c.id === selectedLocationId);
+    if (city) {
+      const sev: SeverityLevel =
+        city.risk === 'CRITICAL' ? 'CRITICAL' : city.risk === 'WARNING' ? 'WARNING' : city.risk === 'WATCH' ? 'MONITORING' : 'NORMAL';
+      return {
+        id: city.id,
+        siteId: city.siteId,
+        name: city.name,
+        shortName: city.name,
+        region: city.state,
+        latitude: city.latitude,
+        longitude: city.longitude,
+        disasterType: city.disasterType,
+        severity: sev,
+        status: city.risk,
+        lastUpdated: new Date().toISOString(),
+        sensors: [
+          { id: `s-${city.id}-rain`, name: 'Rainfall', parameterKey: 'rainfall', currentValue: city.rainfall, unit: 'mm', trend: 'STABLE' as const, trendLabel: 'Stable', isAnomaly: false, history: [city.rainfall * 0.85, city.rainfall * 0.9, city.rainfall * 0.95, city.rainfall], status: 'NORMAL' as const },
+          { id: `s-${city.id}-water`, name: 'Water Level', parameterKey: 'water_level', currentValue: city.waterLevel, unit: 'm', trend: 'STABLE' as const, trendLabel: 'Stable', isAnomaly: false, history: [city.waterLevel * 0.9, city.waterLevel * 0.95, city.waterLevel * 0.98, city.waterLevel], status: 'NORMAL' as const },
+          { id: `s-${city.id}-soil`, name: 'Soil Moisture', parameterKey: 'soil_moisture', currentValue: city.soilMoisture, unit: '%', trend: 'STABLE' as const, trendLabel: 'Stable', isAnomaly: false, history: [city.soilMoisture - 3, city.soilMoisture - 2, city.soilMoisture - 1, city.soilMoisture], status: 'NORMAL' as const },
+        ],
+        affectedSensors: [],
+        trend: 'Stable' as const,
+        anomalyDetected: false,
+        anomalyCount: 0,
+        evidenceCoverage: 100,
+        explanation: 'All readings are normal right now.',
+        whyExplanation: 'All readings are normal right now.',
+        rawResult: null,
+      };
+    }
+    return adapted.locations[0] || null;
   }, [adapted.locations, selectedLocationId]);
 
   // Open location details

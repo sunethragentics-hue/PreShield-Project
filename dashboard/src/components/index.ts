@@ -11,6 +11,7 @@ export * from './sensors/SensorsPage';
 export * from './history/SimplifiedHistoryPage';
 export * from './status/SystemStatusPage';
 export * from './settings/SettingsPage';
+export * from './model3d/Sensor3DPage';
 export * from './common/SimpleTrendChart';
 export * from './demo/ClientSimulationBar';
 export * from './demo/SensorDiagnosticsModal';

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { India3DMap } from './India3DMap';
+import React, { useState, useEffect, useRef } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   searchLocations,
   INDIAN_STATES,
@@ -7,6 +8,7 @@ import {
   type StateGeoInfo,
   type LocationItem,
 } from '../../data/indiaLocations';
+import { LEVEL_META, normalizeLevel } from '../../utils/simpleStatus';
 
 export interface LandingPageProps {
   onSelectLocation: (loc: LocationItem) => void;
@@ -21,156 +23,236 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   currentTheme,
   onToggleTheme,
 }) => {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedStateCode, setSelectedStateCode] = useState('KA'); // Default Karnataka
-  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [query, setQuery] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [pickedCity, setPickedCity] = useState<LocationItem | null>(null);
 
-  const searchResults = searchQuery ? searchLocations(searchQuery) : [];
+  const mapRef = useRef<HTMLDivElement | null>(null);
+  const leafletRef = useRef<L.Map | null>(null);
+  const tileRef = useRef<L.TileLayer | null>(null);
+  const darkLabelsRef = useRef<L.TileLayer | null>(null);
+  const initialThemeRef = useRef(currentTheme);
 
-  const handleSelectSearchResult = (result: ReturnType<typeof searchLocations>[0]) => {
-    setSearchQuery('');
-    setIsSearchFocused(false);
+  const results = query.trim() ? searchLocations(query) : [];
 
-    if (result.type === 'state') {
-      const stateObj = INDIAN_STATES.find((s) => s.code === result.stateCode);
-      if (stateObj) {
-        setSelectedStateCode(stateObj.code);
-        onSelectState(stateObj);
-      }
-    } else {
-      const locObj = PRIMARY_MONITORED_LOCATIONS.find((l) => l.id === result.id);
-      if (locObj) {
-        setSelectedStateCode(locObj.stateCode);
-        onSelectLocation(locObj);
-      }
+  const handlePickResult = (item: ReturnType<typeof searchLocations>[0]) => {
+    setQuery('');
+    setFocused(false);
+    if (item.type === 'state') {
+      const st = INDIAN_STATES.find((s) => s.code === item.stateCode);
+      if (st) onSelectState(st);
+      return;
     }
+    const loc = PRIMARY_MONITORED_LOCATIONS.find((l) => l.id === item.id);
+    if (loc) onSelectLocation(loc);
   };
 
-  const handleMapSelectState = (state: StateGeoInfo) => {
-    setSelectedStateCode(state.code);
-  };
+  // Initialize simple India map with color-coded city dots
+  useEffect(() => {
+    if (!mapRef.current || leafletRef.current) return;
 
-  const handleMapOpenOverview = (state: StateGeoInfo, districtName?: string) => {
-    if (districtName) {
-      // Find if district matches a monitored location
-      const matchedLoc = PRIMARY_MONITORED_LOCATIONS.find(
-        (l) => l.name.toLowerCase() === districtName.toLowerCase() || l.district?.toLowerCase() === districtName.toLowerCase()
-      );
-      if (matchedLoc) {
-        onSelectLocation(matchedLoc);
-        return;
-      }
+    const map = L.map(mapRef.current, {
+      center: [21.5, 79.0],
+      zoom: 5,
+      minZoom: 4,
+      maxZoom: 12,
+      scrollWheelZoom: false,
+      attributionControl: false,
+    });
+
+    const tileUrl =
+      initialThemeRef.current === 'dark'
+        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+        : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}';
+
+    tileRef.current = L.tileLayer(tileUrl, { maxZoom: 18 }).addTo(map);
+    if (initialThemeRef.current === 'dark') {
+      darkLabelsRef.current = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 18 }
+      ).addTo(map);
     }
-    onSelectState(state);
-  };
+
+    PRIMARY_MONITORED_LOCATIONS.forEach((loc) => {
+      const meta = LEVEL_META[normalizeLevel(loc.risk)];
+      const icon = L.divIcon({
+        className: 'sui-map-dot-icon',
+        html: `<div style="
+          width: 18px;
+          height: 18px;
+          border-radius: 50%;
+          background: ${meta.color};
+          border: 3px solid #ffffff;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+          cursor: pointer;
+        "></div>`,
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      });
+
+      const marker = L.marker([loc.latitude, loc.longitude], { icon }).addTo(map);
+      marker.bindTooltip(loc.name, { direction: 'top', offset: [0, -10] });
+      marker.on('click', () => {
+        setPickedCity(loc);
+        map.flyTo([loc.latitude, loc.longitude], 7, { duration: 0.6 });
+      });
+    });
+
+    leafletRef.current = map;
+
+    return () => {
+      map.remove();
+      leafletRef.current = null;
+      tileRef.current = null;
+      darkLabelsRef.current = null;
+    };
+  }, []);
+
+  // Swap map tiles cleanly when theme changes
+  useEffect(() => {
+    const map = leafletRef.current;
+    if (!map || !tileRef.current) return;
+    const isDark = currentTheme === 'dark';
+    const tileUrl = isDark
+      ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+      : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}';
+    tileRef.current.setUrl(tileUrl);
+
+    if (isDark && !darkLabelsRef.current) {
+      darkLabelsRef.current = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 18 }
+      ).addTo(map);
+    } else if (!isDark && darkLabelsRef.current) {
+      map.removeLayer(darkLabelsRef.current);
+      darkLabelsRef.current = null;
+    }
+  }, [currentTheme]);
 
   return (
-    <div className="ps-app">
-      {/* Minimal Top Brand Bar */}
-      <header className="ps-topbar">
-        <div className="ps-topbar-inner">
-          <div className="ps-brand">
-            <div className="ps-brand-badge">🛡️</div>
-            <span className="ps-brand-title">PRE-SHIELD</span>
+    <div className="sui-shell">
+      <header className="sui-header">
+        <div className="sui-header-inner">
+          <div className="sui-brand">
+            <span className="sui-brand-mark">🛡️</span>
+            <span>PRE-SHIELD</span>
           </div>
 
-          <div className="ps-topbar-controls">
-            <button
-              type="button"
-              className="ps-btn-icon"
-              onClick={onToggleTheme}
-              title={`Switch to ${currentTheme === 'light' ? 'Dark' : 'Light'} Mode`}
-              aria-label="Toggle Theme"
-            >
-              {currentTheme === 'light' ? '🌙' : '☀️'}
-            </button>
-          </div>
+          <button
+            type="button"
+            className="sui-icon-btn"
+            onClick={onToggleTheme}
+            aria-label="Toggle theme"
+            title={currentTheme === 'light' ? 'Dark mode' : 'Light mode'}
+          >
+            {currentTheme === 'light' ? '🌙' : '☀️'}
+          </button>
         </div>
       </header>
 
-      {/* Main Landing Area */}
-      <main className="ps-landing-wrapper">
-        <div className="ps-landing-tagline">PREDICT • PREPARE • PROTECT</div>
-        <h1 className="ps-landing-title">Where do you want to check?</h1>
-        <p className="ps-landing-subtitle">
-          Select any region or search by state, district, or city to view real-time risk status.
-        </p>
+      <main className="sui-landing">
+        <h1 className="sui-landing-title">Check safety in any city</h1>
+        <p className="sui-landing-sub">Instant flood, landslide &amp; quake alerts — simple to read.</p>
 
-        {/* Clean Search Interface */}
-        <div className="ps-search-container">
-          <div className="ps-search-input-box">
-            <span className="ps-search-icon">🔍</span>
+        {/* Simple Search Bar */}
+        <div className="sui-search-wrap">
+          <div className="sui-search-box">
+            <span>🔍</span>
             <input
               type="text"
-              className="ps-search-input"
-              placeholder="Search state, district or city..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onFocus={() => setIsSearchFocused(true)}
-              onBlur={() => setTimeout(() => setIsSearchFocused(false), 250)}
-              aria-label="Search location"
+              className="sui-search-input"
+              placeholder="Search city or state..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setTimeout(() => setFocused(false), 200)}
+              aria-label="Search city or state"
             />
-            {searchQuery && (
+            {query && (
               <button
                 type="button"
-                style={{ color: 'var(--text-muted)', fontSize: '14px', padding: '0 4px' }}
-                onClick={() => setSearchQuery('')}
+                style={{ background: 'none', border: 'none', color: 'var(--sui-text-muted)', cursor: 'pointer', fontSize: 15 }}
+                onClick={() => setQuery('')}
               >
                 ✕
               </button>
             )}
           </div>
 
-          {/* Minimal Autocomplete Dropdown */}
-          {isSearchFocused && searchResults.length > 0 && (
-            <div className="ps-search-dropdown">
-              {searchResults.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="ps-search-item"
-                  onMouseDown={() => handleSelectSearchResult(item)}
-                >
-                  <div className="ps-search-item-left">
-                    <span style={{ fontSize: '16px' }}>📍</span>
-                    <div>
-                      <div className="ps-search-item-title">{item.label}</div>
-                      <div className="ps-search-item-subtitle">{item.sublabel}</div>
-                    </div>
-                  </div>
-                  <span
-                    className="ps-trend-pill"
-                    style={{
-                      backgroundColor: item.risk === 'SAFE' ? 'var(--risk-safe-bg)' : 'var(--risk-watch-bg)',
-                      color: item.risk === 'SAFE' ? 'var(--risk-safe-text)' : 'var(--risk-watch-text)',
-                      fontSize: '11px',
-                    }}
+          {focused && results.length > 0 && (
+            <div className="sui-search-menu">
+              {results.slice(0, 8).map((item) => {
+                const meta = LEVEL_META[normalizeLevel(item.risk)];
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="sui-search-option"
+                    onMouseDown={() => handlePickResult(item)}
                   >
-                    {item.risk === 'SAFE' ? '🟢 Safe' : '🟡 Watch'}
-                  </span>
-                </button>
-              ))}
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{item.label}</div>
+                      <div style={{ fontSize: 12, color: 'var(--sui-text-muted)' }}>{item.sublabel}</div>
+                    </div>
+                    <span className={`sui-pill ${meta.level}`}>{meta.shortLabel}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
 
-        {/* Interactive 3D India Map & District Explorer */}
-        <India3DMap
-          selectedStateCode={selectedStateCode}
-          onSelectState={handleMapSelectState}
-          onSelectDistrict={onSelectLocation}
-          onOpenStateOverview={handleMapOpenOverview}
-        />
+        {/* One-Click Popular Cities */}
+        <div className="sui-city-grid">
+          {PRIMARY_MONITORED_LOCATIONS.slice(0, 8).map((loc) => {
+            const meta = LEVEL_META[normalizeLevel(loc.risk)];
+            return (
+              <button
+                key={loc.id}
+                type="button"
+                className="sui-city-card"
+                onClick={() => onSelectLocation(loc)}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span className="sui-city-card-name">{loc.name}</span>
+                  <span className={`sui-pill ${meta.level}`} style={{ fontSize: 11 }}>{meta.shortLabel}</span>
+                </div>
+                <span className="sui-city-card-state">{loc.state}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Clean Interactive Map */}
+        <div className="sui-map-card">
+          <div ref={mapRef} className="sui-map-canvas" style={{ height: 400 }} />
+
+          {pickedCity && (
+            <div className="sui-map-overlay-card">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <strong style={{ fontSize: 16 }}>{pickedCity.name}</strong>
+                <span className={`sui-pill ${normalizeLevel(pickedCity.risk)}`}>
+                  {LEVEL_META[normalizeLevel(pickedCity.risk)].shortLabel}
+                </span>
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--sui-text-soft)', marginBottom: 12 }}>
+                {pickedCity.state}
+              </div>
+              <button
+                type="button"
+                className="sui-btn sui-btn-primary"
+                style={{ width: '100%' }}
+                onClick={() => onSelectLocation(pickedCity)}
+              >
+                Open {pickedCity.name} →
+              </button>
+            </div>
+          )}
+        </div>
       </main>
 
-      {/* Clean Footer */}
-      <footer className="ps-footer">
-        <div className="ps-footer-inner">
-          <div>
-            <strong>PRE-SHIELD</strong> • Early environmental hazard & risk monitoring
-          </div>
-          <div>Simple on the surface, powerful underneath.</div>
-        </div>
+      <footer className="sui-footer">
+        PRE-SHIELD • Simple early safety alerts
       </footer>
     </div>
   );

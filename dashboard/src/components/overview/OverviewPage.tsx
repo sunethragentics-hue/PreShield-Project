@@ -6,6 +6,16 @@ import type { CustomScenarioParams } from '../../hooks/useDisasterData';
 import { SimpleTrendChart } from '../common/SimpleTrendChart';
 import { ClientSimulationBar } from '../demo/ClientSimulationBar';
 import { SensorDiagnosticsModal } from '../demo/SensorDiagnosticsModal';
+import {
+  buildGauge,
+  getSimpleActions,
+  getSimpleForecastText,
+  getTimeWindow,
+  HAZARD_META,
+  LEVEL_META,
+  normalizeLevel,
+  type GaugeInfo,
+} from '../../utils/simpleStatus';
 
 export interface OverviewPageProps {
   locationItem: LocationItem;
@@ -15,7 +25,6 @@ export interface OverviewPageProps {
   onOpenAlertsTab: () => void;
   onChangeLocationClick: () => void;
 
-  // Simulation Showcase Controls
   simDisasterType?: DisasterType;
   onSelectSimDisasterType?: (type: DisasterType) => void;
   simStep?: number;
@@ -34,10 +43,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   locationItem,
   monitoredLocation,
   activeEvents,
-  onOpenSensorDetails,
   onOpenAlertsTab,
-  onChangeLocationClick,
-
   simDisasterType = 'FLOOD',
   onSelectSimDisasterType,
   simStep = 1,
@@ -51,149 +57,274 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onApplyCustomScenario,
   actionLoading = false,
 }) => {
-  const [showRiskWhy, setShowRiskWhy] = useState(false);
-  const [showAdvancedTech, setShowAdvancedTech] = useState(false);
-  const [showPredictionDetails, setShowPredictionDetails] = useState(false);
-  const [isDiagnosticsModalOpen, setIsDiagnosticsModalOpen] = useState(false);
-  const [diagnosticsTab, setDiagnosticsTab] = useState<'sensors' | 'emergency'>('sensors');
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
-  const handleOpenDiagnostics = (tab: 'sensors' | 'emergency' = 'sensors') => {
-    setDiagnosticsTab(tab);
-    setIsDiagnosticsModalOpen(true);
-  };
+  const rawSeverity = monitoredLocation?.severity || locationItem.risk || 'SAFE';
+  const level = normalizeLevel(rawSeverity);
+  const meta = LEVEL_META[level];
+  const activeHazard: DisasterType = monitoredLocation?.disasterType || simDisasterType || locationItem.disasterType || 'FLOOD';
+  const hazardMeta = HAZARD_META[activeHazard];
 
-  // Derive risk state
-  const severity = monitoredLocation?.severity || locationItem.risk || 'SAFE';
-  const riskClass = severity.toLowerCase() as 'safe' | 'watch' | 'warning' | 'critical';
-
-  // Sensor values (from monitoredLocation if present, otherwise locationItem)
   const sensors = monitoredLocation?.sensors || [];
   const rainSensor = sensors.find((s) => s.parameterKey === 'rainfall');
   const waterSensor = sensors.find((s) => s.parameterKey === 'water_level');
   const soilSensor = sensors.find((s) => s.parameterKey === 'soil_moisture');
+  const tiltSensor = sensors.find((s) => s.parameterKey === 'ground_tilt');
+  const accelSensor = sensors.find((s) => s.parameterKey === 'ground_acceleration');
+  const vibSensor = sensors.find((s) => s.parameterKey === 'seismic_vibration');
 
   const rainVal = rainSensor ? rainSensor.currentValue : locationItem.rainfall;
-  const rainUnit = rainSensor ? rainSensor.unit : 'mm';
-  const rainTrend = rainSensor ? (rainSensor.trend === 'RISING' ? '↑ Rising' : 'Normal') : 'Normal';
-
   const waterVal = waterSensor ? waterSensor.currentValue : locationItem.waterLevel;
-  const waterUnit = waterSensor ? waterSensor.unit : 'm';
-  const waterTrend = waterSensor ? (waterSensor.trend === 'RISING' ? '↑ Rising' : 'Normal') : 'Normal';
-
   const soilVal = soilSensor ? soilSensor.currentValue : locationItem.soilMoisture;
-  const soilUnit = soilSensor ? soilSensor.unit : '%';
-  const soilTrend = soilSensor ? (soilSensor.currentValue > 60 ? 'High' : 'Normal') : 'Normal';
+  const tiltVal = tiltSensor ? tiltSensor.currentValue : 0.6;
+  const accelVal = accelSensor ? accelSensor.currentValue : (locationItem.groundAcceleration ?? 0.02);
+  const vibVal = vibSensor ? vibSensor.currentValue : (locationItem.seismicVibration ?? 0.15);
 
-  // 24h Trend Chart data points
-  const trendHistory = waterSensor?.history && waterSensor.history.length >= 3
-    ? waterSensor.history.map((val, idx) => ({
-        timeLabel: `${idx * 4}h ago`,
-        value: Number(val.toFixed(1)),
-      }))
-    : [
-        { timeLabel: '20h ago', value: 1.0 },
-        { timeLabel: '16h ago', value: 1.1 },
-        { timeLabel: '12h ago', value: 1.1 },
-        { timeLabel: '8h ago', value: 1.2 },
-        { timeLabel: '4h ago', value: Number((waterVal * 0.95).toFixed(1)) },
-        { timeLabel: 'Now', value: waterVal },
-      ];
+  // Build 2-3 ultra-clear visual gauges matching the active hazard
+  const gauges: GaugeInfo[] =
+    activeHazard === 'LANDSLIDE'
+      ? [
+          buildGauge('rainfall', 'Rain', '🌧️', rainVal, 'mm', 6, 22, 40, 80),
+          buildGauge('ground_tilt', 'Slope Tilt', '📐', tiltVal, '°', 0.6, 1.8, 3.2, 6),
+          buildGauge('soil_moisture', 'Wet Soil', '🌱', soilVal, '%', 42, 68, 82, 100),
+        ]
+      : activeHazard === 'EARTHQUAKE'
+      ? [
+          buildGauge('ground_acceleration', 'Shake', '⚡', accelVal, 'g', 0.02, 0.1, 0.22, 0.45),
+          buildGauge('seismic_vibration', 'Vibration', '〰️', vibVal, 'mm/s', 0.15, 0.6, 1.2, 2.2),
+        ]
+      : [
+          buildGauge('rainfall', 'Rain', '🌧️', rainVal, 'mm', 6, 25, 45, 90),
+          buildGauge('water_level', 'Water Level', '💧', waterVal, 'm', 1.2, 2.6, 3.6, 5.5),
+          buildGauge('soil_moisture', 'Wet Soil', '🌱', soilVal, '%', 38, 65, 80, 100),
+        ];
 
-  // Microcopy generation
-  const getRiskTitle = () => {
-    switch (severity) {
-      case 'CRITICAL': return 'CRITICAL';
-      case 'WARNING': return 'WARNING';
-      case 'WATCH': return 'WATCH';
-      case 'SAFE':
-      default: return 'SAFE';
-    }
-  };
+  // Primary trend chart data matching the active hazard
+  const primarySensor =
+    activeHazard === 'EARTHQUAKE' ? accelSensor : activeHazard === 'LANDSLIDE' ? tiltSensor : waterSensor;
+  const primaryUnit = activeHazard === 'EARTHQUAKE' ? 'g' : activeHazard === 'LANDSLIDE' ? '°' : 'm';
+  const primaryTitle =
+    activeHazard === 'EARTHQUAKE' ? 'Shake Trend' : activeHazard === 'LANDSLIDE' ? 'Slope Trend' : 'Water Trend';
+  const fallbackEnd = activeHazard === 'EARTHQUAKE' ? accelVal : activeHazard === 'LANDSLIDE' ? tiltVal : waterVal;
 
-  const getRiskSubtitle = () => {
-    switch (severity) {
-      case 'CRITICAL': return 'High risk detected. Immediate pre-disaster evacuation window.';
-      case 'WARNING': return 'Risk increasing. Water level and rainfall crossed safety thresholds.';
-      case 'WATCH': return 'Moderate risk. Early advisory uptick detected across sensors.';
-      case 'SAFE':
-      default: return 'Low risk. Everything looks normal across all hydrological sensors.';
-    }
-  };
+  const trendData =
+    primarySensor?.history && primarySensor.history.length >= 2
+      ? primarySensor.history.map((val, idx, arr) => ({
+          timeLabel: idx === arr.length - 1 ? 'Now' : `${(arr.length - 1 - idx) * 2}h ago`,
+          value: Number(val.toFixed(activeHazard === 'EARTHQUAKE' ? 2 : 1)),
+        }))
+      : [
+          { timeLabel: '8h ago', value: Number((fallbackEnd * 0.72).toFixed(activeHazard === 'EARTHQUAKE' ? 2 : 1)) },
+          { timeLabel: '6h ago', value: Number((fallbackEnd * 0.8).toFixed(activeHazard === 'EARTHQUAKE' ? 2 : 1)) },
+          { timeLabel: '4h ago', value: Number((fallbackEnd * 0.88).toFixed(activeHazard === 'EARTHQUAKE' ? 2 : 1)) },
+          { timeLabel: '2h ago', value: Number((fallbackEnd * 0.94).toFixed(activeHazard === 'EARTHQUAKE' ? 2 : 1)) },
+          { timeLabel: 'Now', value: Number(fallbackEnd.toFixed(activeHazard === 'EARTHQUAKE' ? 2 : 1)) },
+        ];
 
-  const getRecommendedAction = () => {
-    switch (severity) {
-      case 'CRITICAL':
-        return {
-          title: 'Critical Hazard Warning Active',
-          text: 'Flood or slope hazard risk is high. Prepare for possible evacuation and monitor local emergency advisories.',
-          icon: '🔴',
-          styleClass: 'critical',
-        };
-      case 'WARNING':
-        return {
-          title: 'Risk Increasing',
-          text: 'Water level is rising rapidly. Recommended: Keep monitoring the area, clear flood drainage, and stay alert.',
-          icon: '🟠',
-          styleClass: 'warning',
-        };
-      case 'WATCH':
-        return {
-          title: 'Moderate Risk Advisory',
-          text: 'Early sensor variance detected. Recommended: Continue monitoring the catchment area.',
-          icon: '🟡',
-          styleClass: 'watch',
-        };
-      case 'SAFE':
-      default:
-        return {
-          title: 'Everything looks normal',
-          text: 'Continue regular monitoring. No immediate action required.',
-          icon: '🟢',
-          styleClass: 'safe',
-        };
-    }
-  };
+  const actions = getSimpleActions(level, activeHazard);
+  const timeWindow = getTimeWindow(level);
+  const forecastText = getSimpleForecastText(level, activeHazard);
 
-  const action = getRecommendedAction();
-
-  // Active alerts filtered for this location
-  const locationAlerts = activeEvents.filter(
-    (ev) => ev.locationId === locationItem.id || ev.locationName.toLowerCase().includes(locationItem.name.toLowerCase())
+  const cityAlerts = activeEvents.filter(
+    (ev) =>
+      ev.locationId === locationItem.id ||
+      ev.locationName.toLowerCase().includes(locationItem.name.toLowerCase())
   );
 
   return (
-    <div className="ps-main-container">
-      {/* 1. Header Location Breadcrumb & Live Time */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: '16px',
-          flexWrap: 'wrap',
-          gap: '8px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <h1 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--text-primary)', letterSpacing: '-0.02em' }}>
-            📍 {locationItem.name}, {locationItem.state}
-          </h1>
-          <button
-            type="button"
-            className="ps-btn-text"
-            style={{ fontSize: '13px', fontWeight: 600 }}
-            onClick={onChangeLocationClick}
-          >
-            Change Location
-          </button>
+    <div className="sui-container">
+      {/* 1. BIG 2-SECOND ANSWER HERO */}
+      <section className={`sui-hero ${level}`} aria-live="polite">
+        <div className="sui-hero-left">
+          <div className="sui-hero-orb">{meta.emoji}</div>
+          <div>
+            <div className="sui-hero-status">{meta.label}</div>
+            <div className="sui-hero-sub">{meta.tagline}</div>
+            <div className="sui-hero-meta">
+              <span className="sui-pill neutral">📍 {locationItem.name}</span>
+              <span className="sui-pill neutral">
+                {hazardMeta.icon} {hazardMeta.label}
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-          Updated just now • Real-time telemetry
+        <div className="sui-hero-right">
+          {level !== 'safe' && (
+            <span className="sui-window-chip">⏱ Time to act: {timeWindow}</span>
+          )}
+          <button
+            type="button"
+            className={`sui-btn ${level === 'critical' ? 'sui-btn-danger' : 'sui-btn-soft'}`}
+            onClick={() => setDetailsOpen(true)}
+          >
+            {level === 'critical' ? 'Emergency guide →' : 'See details'}
+          </button>
+        </div>
+      </section>
+
+      {/* 2. SHORT "WHAT TO DO" CHIPS */}
+      <div className="sui-actions-row">
+        {actions.map((tip) => (
+          <div key={tip.text} className={`sui-action-chip ${level}`}>
+            <span className="sui-action-emoji">{tip.icon}</span>
+            <span>{tip.text}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* 2.5 CLIENT VALUE PROOF: Early Warning Head Start + Live Alert Preview */}
+      {level !== 'safe' && (
+        <div className="sui-wow-grid">
+          <div className="sui-advantage-card">
+            <span className="sui-advantage-badge">
+              🛡️ {level === 'critical' ? '45 min head start saved' : level === 'warning' ? '45 min early warning' : 'Early check active'}
+            </span>
+            <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.02em', color: 'var(--sui-text)' }}>
+              {level === 'watch' ? 'Spotted before danger starts' : 'People warned before impact'}
+            </div>
+            <div className="sui-compare-track">
+              <div
+                className="sui-compare-saved"
+                style={{ width: level === 'critical' ? '100%' : level === 'warning' ? '72%' : '38%' }}
+              />
+            </div>
+            <div className="sui-compare-legend">
+              <span>🛡️ Warned: {level === 'watch' ? '12:45 PM' : '1:30 PM'}</span>
+              <span>🚨 Peak: 2:15 PM</span>
+            </div>
+          </div>
+
+          <div className={`sui-phone-card ${level}`}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <strong style={{ fontSize: 13.5, color: 'var(--sui-text)' }}>
+                🔔 {level === 'watch' ? 'Ready to alert' : 'Alert sent to phone'}
+              </strong>
+              <span className={`sui-pill ${level}`}>{level === 'watch' ? 'Standby' : 'Sent'}</span>
+            </div>
+
+            <div className="sui-phone-notif">
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--sui-text-muted)' }}>
+                PRE-SHIELD · {locationItem.name}
+              </span>
+              <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--sui-text)' }}>
+                {level === 'critical'
+                  ? `Danger in ${locationItem.name}: ${actions[0]?.text}.`
+                  : level === 'warning'
+                  ? `Warning in ${locationItem.name}: ${actions[0]?.text}.`
+                  : `Heads up in ${locationItem.name}: weather is changing.`}
+              </span>
+            </div>
+
+            <div className="sui-phone-checks">
+              {level === 'watch' ? (
+                <span className="sui-check-chip">✓ Watching sensors</span>
+              ) : (
+                <>
+                  <span className="sui-check-chip">✓ Citizens notified</span>
+                  <span className="sui-check-chip">✓ Team alerted</span>
+                  <span className="sui-check-chip">✓ Logs saved</span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. BIG VISUAL GAUGES (NO JARGON) */}
+      <div className="sui-section-head">
+        <h2 className="sui-section-title">Right now</h2>
+      </div>
+
+      <div
+        className="sui-gauges-grid"
+        style={gauges.length === 2 ? { gridTemplateColumns: 'repeat(2, 1fr)' } : undefined}
+      >
+        {gauges.map((g) => (
+          <div key={g.key} className="sui-gauge-card">
+            <div className="sui-gauge-top">
+              <span className="sui-gauge-label">
+                <span style={{ fontSize: 18 }}>{g.icon}</span>
+                <span>{g.label}</span>
+              </span>
+              <span className={`sui-pill ${g.status}`}>{g.statusLabel}</span>
+            </div>
+
+            <div className="sui-gauge-value-row">
+              <span className="sui-gauge-value">{g.value}</span>
+              <span className="sui-gauge-unit">{g.unit}</span>
+            </div>
+
+            <div>
+              <div className="sui-bar-track">
+                <div
+                  className={`sui-bar-fill ${g.status}`}
+                  style={{ width: `${g.percent}%` }}
+                />
+              </div>
+              <div className="sui-bar-labels">
+                <span>Safe</span>
+                <span>High</span>
+                <span>Danger</span>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* 4. SIMPLE TREND + NEXT HOURS */}
+      <div className="sui-split">
+        <div className="sui-card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+            <strong style={{ fontSize: 15 }}>{primaryTitle}</strong>
+            <span style={{ fontSize: 12.5, color: 'var(--sui-text-muted)' }}>Recent</span>
+          </div>
+          <SimpleTrendChart
+            data={trendData}
+            color={meta.color}
+            height={130}
+            unit={primaryUnit}
+          />
+        </div>
+
+        <div className="sui-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 16 }}>
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--sui-text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+              Next few hours
+            </div>
+            <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em', marginTop: 8, color: 'var(--sui-text)' }}>
+              {forecastText}
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingTop: 14,
+              borderTop: '1px solid var(--sui-border)',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600 }}>
+              <span>{cityAlerts.length > 0 ? '🔔' : '✅'}</span>
+              <span>{cityAlerts.length > 0 ? `${cityAlerts.length} active alert${cityAlerts.length > 1 ? 's' : ''}` : 'No alerts'}</span>
+            </div>
+
+            <button
+              type="button"
+              className="sui-btn sui-btn-soft"
+              style={{ padding: '7px 14px', fontSize: 12.5 }}
+              onClick={onOpenAlertsTab}
+            >
+              View alerts →
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* 2. LIVE CLIENT SIMULATION SHOWCASE BAR (For Every Region Selected) */}
+      {/* 5. COMPACT "TRY A DEMO" BAR */}
       <ClientSimulationBar
         currentLocation={locationItem}
         disasterType={simDisasterType}
@@ -207,455 +338,19 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         onReset={onResetSimulation || (() => {})}
         onJumpStep={onJumpSimulationStep || (() => {})}
         onApplyCustomScenario={onApplyCustomScenario}
-        onOpenDiagnostics={() => handleOpenDiagnostics('sensors')}
+        onOpenDiagnostics={() => setDetailsOpen(true)}
         loading={actionLoading}
       />
 
-      {/* 2.1 VERY CRITICAL EMERGENCY PROTOCOL BANNER (Prominently displayed when risk is CRITICAL) */}
-      {severity === 'CRITICAL' && (
-        <div
-          style={{
-            padding: '16px 20px',
-            borderRadius: 'var(--radius-lg)',
-            backgroundColor: '#fef2f2',
-            border: '2px solid #ef4444',
-            marginBottom: '16px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '14px',
-            boxShadow: '0 4px 16px rgba(239, 68, 68, 0.14)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            <span style={{ fontSize: '30px' }}>🚨</span>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <strong style={{ fontSize: '15px', color: '#b91c1c', letterSpacing: '0.01em' }}>
-                  VERY CRITICAL HAZARD ACTIVE IN {locationItem.name.toUpperCase()}
-                </strong>
-                <span
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: '4px',
-                    backgroundColor: '#ef4444',
-                    color: '#ffffff',
-                    fontSize: '11px',
-                    fontWeight: 800,
-                  }}
-                >
-                  IMMEDIATE ACTION REQUIRED
-                </span>
-              </div>
-              <p style={{ fontSize: '13px', color: '#7f1d1d', margin: '4px 0 0 0', lineHeight: 1.45 }}>
-                Sensor thresholds severely breached ({rainVal}mm rain, {waterVal}m water, {soilVal}% soil). 
-                Immediate pre-disaster intervention window: <strong>&lt; 30–45 minutes</strong>.
-              </p>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="ps-btn"
-              style={{
-                backgroundColor: '#ef4444',
-                color: '#ffffff',
-                fontWeight: 700,
-                fontSize: '13px',
-                padding: '8px 16px',
-                border: 'none',
-                boxShadow: '0 2px 8px rgba(239, 68, 68, 0.3)',
-                cursor: 'pointer',
-              }}
-              onClick={() => handleOpenDiagnostics('emergency')}
-            >
-              View Necessary Actions &amp; Directives 🚨 →
-            </button>
-
-            <button
-              type="button"
-              className="ps-btn"
-              style={{
-                backgroundColor: '#ffffff',
-                color: '#b91c1c',
-                border: '1.5px solid #fecaca',
-                fontSize: '13px',
-                padding: '8px 14px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-              onClick={() => handleOpenDiagnostics('sensors')}
-            >
-              Detailed Sensor Explanation 🔍
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 3. Hero Current Risk Card (Simple on surface, progressive disclosure) */}
-      <div className={`ps-risk-hero ${riskClass}`}>
-        <div className="ps-risk-top">
-          <div className="ps-risk-badge-group">
-            <span className={`ps-risk-dot ${riskClass}`} />
-            <div>
-              <div className="ps-risk-label">{getRiskTitle()}</div>
-              <div className="ps-risk-subtext">{getRiskSubtitle()}</div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {severity === 'CRITICAL' && (
-              <button
-                type="button"
-                className="ps-btn"
-                style={{
-                  backgroundColor: '#ef4444',
-                  color: '#ffffff',
-                  fontSize: '12px',
-                  padding: '5px 12px',
-                  fontWeight: 700,
-                  border: 'none',
-                  cursor: 'pointer',
-                }}
-                onClick={() => handleOpenDiagnostics('emergency')}
-              >
-                🚨 Emergency Directives
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="ps-details-toggle"
-              style={{
-                borderColor: severity !== 'NORMAL' ? 'var(--risk-warning)' : 'transparent',
-                fontWeight: 700,
-              }}
-              onClick={() => handleOpenDiagnostics('sensors')}
-            >
-              <span>🔍 Sensor Diagnostics &amp; Warnings ▼</span>
-            </button>
-
-            <button
-              type="button"
-              className="ps-details-toggle"
-              onClick={() => setShowRiskWhy(!showRiskWhy)}
-              aria-expanded={showRiskWhy}
-            >
-              <span>{showRiskWhy ? 'Hide Reason ▲' : 'Why this status? ▼'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Progressive Disclosure: Why is the risk increasing / safe */}
-        {showRiskWhy && (
-          <div className="ps-details-drawer">
-            <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
-              Environmental Status Breakdown
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' }}>
-              <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-card)' }}>
-                <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>🌧 Rainfall</div>
-                <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  {rainTrend === '↑ Rising' ? 'Increasing' : 'Normal'}
-                </div>
-              </div>
-
-              <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-card)' }}>
-                <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>💧 Water Level</div>
-                <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  {waterTrend === '↑ Rising' ? 'Rising' : 'Normal'}
-                </div>
-              </div>
-
-              <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-card)' }}>
-                <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>🌱 Soil Moisture</div>
-                <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  {soilTrend}
-                </div>
-              </div>
-            </div>
-
-            {/* Advanced Technical Details Toggle */}
-            <div style={{ marginTop: '6px' }}>
-              <button
-                type="button"
-                style={{ fontSize: '12px', color: 'var(--text-muted)', textDecoration: 'underline' }}
-                onClick={() => setShowAdvancedTech(!showAdvancedTech)}
-              >
-                {showAdvancedTech ? 'Hide Advanced Details ▲' : 'Advanced Details ▼'}
-              </button>
-
-              {showAdvancedTech && (
-                <div className="ps-advanced-section">
-                  <div>Site ID: {locationItem.siteId}</div>
-                  <div>State Classification: {monitoredLocation?.rawResult?.state_assessment?.state || 'S0'}</div>
-                  <div>Evidence Coverage: {monitoredLocation?.evidenceCoverage || 100}%</div>
-                  <div>Anomalies Tripped: {monitoredLocation?.anomalyCount || 0}</div>
-                  <div>Rationale: {monitoredLocation?.explanation || 'All hydrological parameters within nominal bounds.'}</div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 4. Recommended Action Card (Prediction → Risk → Action) */}
-      <div className={`ps-action-card ${action.styleClass}`}>
-        <span className="ps-action-icon">{action.icon}</span>
-        <div style={{ flex: 1 }}>
-          <div className="ps-action-title">{action.title}</div>
-          <div className="ps-action-desc">{action.text}</div>
-        </div>
-        {severity === 'CRITICAL' && (
-          <button
-            type="button"
-            className="ps-btn ps-btn-primary"
-            style={{
-              backgroundColor: '#ef4444',
-              borderColor: '#ef4444',
-              fontSize: '12.5px',
-              padding: '6px 14px',
-              whiteSpace: 'nowrap',
-              fontWeight: 700,
-            }}
-            onClick={() => handleOpenDiagnostics('emergency')}
-          >
-            Necessary Actions SOP 🚨 →
-          </button>
-        )}
-      </div>
-
-      {/* 5. Essential Sensor Values (Small number of visible cards - 3 cards) */}
-      <div style={{ marginBottom: '12px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
-          <h2 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
-            Key Environmental Measurements
-          </h2>
-          <button
-            type="button"
-            className="ps-btn-text"
-            style={{ fontSize: '12.5px', padding: 0 }}
-            onClick={() => handleOpenDiagnostics('sensors')}
-          >
-            Inspect sensor triggers &amp; thresholds →
-          </button>
-        </div>
-
-        <div className="ps-sensors-grid">
-          {/* Card 1: Rainfall */}
-          <div className="ps-sensor-card" onClick={() => onOpenSensorDetails('rainfall')}>
-            <div className="ps-sensor-header">
-              <div className="ps-sensor-title-group">
-                <span className="ps-sensor-icon">🌧</span>
-                <span className="ps-sensor-name">Rainfall</span>
-              </div>
-              <span className="ps-details-toggle" style={{ fontSize: '11px', padding: '3px 7px' }}>
-                Details ▼
-              </span>
-            </div>
-            <div className="ps-sensor-value-group">
-              <span className="ps-sensor-value">{rainVal}</span>
-              <span className="ps-sensor-unit">{rainUnit}</span>
-            </div>
-            <div className="ps-sensor-status-row">
-              <span className="ps-text-muted" style={{ fontSize: '12.5px' }}>Past 1 hour</span>
-              <span className={`ps-trend-pill ${rainTrend === '↑ Rising' ? 'rising' : 'normal'}`}>
-                {rainTrend}
-              </span>
-            </div>
-          </div>
-
-          {/* Card 2: Water Level */}
-          <div className="ps-sensor-card" onClick={() => onOpenSensorDetails('water_level')}>
-            <div className="ps-sensor-header">
-              <div className="ps-sensor-title-group">
-                <span className="ps-sensor-icon">💧</span>
-                <span className="ps-sensor-name">Water Level</span>
-              </div>
-              <span className="ps-details-toggle" style={{ fontSize: '11px', padding: '3px 7px' }}>
-                Details ▼
-              </span>
-            </div>
-            <div className="ps-sensor-value-group">
-              <span className="ps-sensor-value">{waterVal}</span>
-              <span className="ps-sensor-unit">{waterUnit}</span>
-            </div>
-            <div className="ps-sensor-status-row">
-              <span className="ps-text-muted" style={{ fontSize: '12.5px' }}>River &amp; Drainage Stage</span>
-              <span className={`ps-trend-pill ${waterTrend === '↑ Rising' ? 'rising' : 'normal'}`}>
-                {waterTrend}
-              </span>
-            </div>
-          </div>
-
-          {/* Card 3: Soil Moisture */}
-          <div className="ps-sensor-card" onClick={() => onOpenSensorDetails('soil_moisture')}>
-            <div className="ps-sensor-header">
-              <div className="ps-sensor-title-group">
-                <span className="ps-sensor-icon">🌱</span>
-                <span className="ps-sensor-name">Soil Moisture</span>
-              </div>
-              <span className="ps-details-toggle" style={{ fontSize: '11px', padding: '3px 7px' }}>
-                Details ▼
-              </span>
-            </div>
-            <div className="ps-sensor-value-group">
-              <span className="ps-sensor-value">{soilVal}</span>
-              <span className="ps-sensor-unit">{soilUnit}</span>
-            </div>
-            <div className="ps-sensor-status-row">
-              <span className="ps-text-muted" style={{ fontSize: '12.5px' }}>Highland Saturation</span>
-              <span className={`ps-trend-pill ${soilTrend === 'High' ? 'rising' : 'normal'}`}>
-                {soilTrend}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 6. Two-Column Row: Next 6 Hours & Single Trend Chart */}
-      <div className="ps-two-col-row">
-        {/* Next 6 Hours Prediction */}
-        <div className="ps-prediction-card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
-            <h3 className="ps-card-title" style={{ margin: 0 }}>
-              <span>🔮</span>
-              <span>Next 6 Hours</span>
-            </h3>
-            <button
-              type="button"
-              className="ps-details-toggle"
-              style={{ fontSize: '12px' }}
-              onClick={() => setShowPredictionDetails(!showPredictionDetails)}
-            >
-              {showPredictionDetails ? 'Hide Details ▲' : 'Details ▼'}
-            </button>
-          </div>
-
-          <ul className="ps-prediction-list">
-            <li className="ps-prediction-item">
-              <span className="ps-prediction-bullet">🌧</span>
-              <span>
-                {rainTrend === '↑ Rising'
-                  ? 'Rainfall may increase over the next 2 hours.'
-                  : 'Rainfall is expected to remain stable.'}
-              </span>
-            </li>
-            <li className="ps-prediction-item">
-              <span className="ps-prediction-bullet">💧</span>
-              <span>
-                {waterTrend === '↑ Rising'
-                  ? 'Water level may rise along primary catchment channels.'
-                  : 'Water level expected to remain within safe bounds.'}
-              </span>
-            </li>
-            <li className="ps-prediction-item">
-              <span className="ps-prediction-bullet">⚠️</span>
-              <span>
-                {severity === 'SAFE'
-                  ? 'Overall risk is expected to remain low.'
-                  : severity === 'CRITICAL'
-                  ? 'Critical hazard conditions active. Immediate protective measures required.'
-                  : 'Risk may continue to increase if rainfall persists.'}
-              </span>
-            </li>
-          </ul>
-
-          {showPredictionDetails && (
-            <div className="ps-details-drawer">
-              <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-                Estimated Action Window: ~45–90 minutes • Confidence: High • Predictive Model: Hydro-Temporal Ensemble
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Single Trend Chart: 24h Risk / Water Level Trend */}
-        <div className="ps-prediction-card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
-            <h3 className="ps-card-title" style={{ margin: 0 }}>
-              <span>📈</span>
-              <span>Water Level Trend</span>
-            </h3>
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Last 24 Hours</span>
-          </div>
-
-          <SimpleTrendChart
-            data={trendHistory}
-            color={severity === 'CRITICAL' ? '#ef4444' : severity === 'WARNING' ? '#f97316' : '#10b981'}
-            height={125}
-            unit="m"
-          />
-        </div>
-      </div>
-
-      {/* 7. Active Alerts Section (Compact preview, not a huge table) */}
-      <div className="ps-alerts-summary-card">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
-          <h3 className="ps-card-title" style={{ margin: 0 }}>
-            <span>🔔</span>
-            <span>
-              {locationAlerts.length > 0 ? `${locationAlerts.length} Active Alerts` : 'Active Alerts'}
-            </span>
-          </h3>
-
-          <button
-            type="button"
-            className="ps-btn ps-btn-text"
-            onClick={onOpenAlertsTab}
-          >
-            View all alerts →
-          </button>
-        </div>
-
-        {locationAlerts.length === 0 ? (
-          <div style={{ padding: '16px 0', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <span style={{ fontSize: '24px' }}>🟢</span>
-            <div>
-              <div style={{ fontSize: '14.5px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                No active alerts in {locationItem.name}
-              </div>
-              <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-                All sensor measurements within nominal safety thresholds.
-              </div>
-            </div>
-          </div>
-        ) : (
-          locationAlerts.slice(0, 2).map((alert) => (
-            <div key={alert.id} className="ps-alert-item">
-              <div className="ps-alert-item-left">
-                <span style={{ fontSize: '20px' }}>⚠️</span>
-                <div>
-                  <div className="ps-alert-item-title">{alert.status} - {alert.summary}</div>
-                  <div className="ps-alert-item-meta">{alert.locationName} • Updated {alert.updatedAt}</div>
-                </div>
-              </div>
-              <span
-                className="ps-trend-pill"
-                style={{
-                  backgroundColor: alert.severity === 'CRITICAL' ? 'var(--risk-critical-bg)' : 'var(--risk-warning-bg)',
-                  color: alert.severity === 'CRITICAL' ? 'var(--risk-critical-text)' : 'var(--risk-warning-text)',
-                }}
-              >
-                {alert.severity}
-              </span>
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* 8. SENSOR DIAGNOSTICS & WARNING EXPLANATION MODAL */}
+      {/* Clean Details Modal */}
       <SensorDiagnosticsModal
-        isOpen={isDiagnosticsModalOpen}
-        onClose={() => setIsDiagnosticsModalOpen(false)}
+        isOpen={detailsOpen}
+        onClose={() => setDetailsOpen(false)}
         locationItem={locationItem}
         monitoredLocation={monitoredLocation}
         currentStep={simStep}
-        disasterType={simDisasterType}
-        initialTab={diagnosticsTab}
+        disasterType={activeHazard}
+        initialTab={level === 'critical' ? 'emergency' : 'sensors'}
       />
     </div>
   );

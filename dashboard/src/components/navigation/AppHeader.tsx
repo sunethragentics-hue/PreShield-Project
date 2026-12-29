@@ -1,8 +1,9 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState } from 'react';
 import type { LocationItem } from '../../data/indiaLocations';
 import { searchLocations, PRIMARY_MONITORED_LOCATIONS } from '../../data/indiaLocations';
+import { LEVEL_META, normalizeLevel } from '../../utils/simpleStatus';
 
-export type MainTabType = 'overview' | 'map' | 'earthwake' | 'alerts' | 'sensors' | 'history' | 'status' | 'settings';
+export type MainTabType = 'overview' | 'map' | 'model3d' | 'earthwake' | 'alerts' | 'sensors' | 'history' | 'status' | 'settings';
 
 export interface AppHeaderProps {
   currentLocation: LocationItem;
@@ -27,204 +28,100 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onToggleTheme,
   connected,
 }) => {
-  const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
-  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const [cityPickerOpen, setCityPickerOpen] = useState(false);
+  const [query, setQuery] = useState('');
 
-  // Close dropdown on outside click
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
-        setIsMoreMenuOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  const results = query.trim() ? searchLocations(query) : [];
 
-  const searchResults = searchQuery ? searchLocations(searchQuery) : [];
-
-  const handleSelectSearchResult = (result: ReturnType<typeof searchLocations>[0]) => {
-    const found = PRIMARY_MONITORED_LOCATIONS.find((l) => l.id === result.id);
-    if (found) {
-      onChangeLocation(found);
-      setIsLocationModalOpen(false);
-      setSearchQuery('');
-    } else {
-      // Map state result to location
-      const locInState = PRIMARY_MONITORED_LOCATIONS.find((l) => l.stateCode === result.stateCode) || PRIMARY_MONITORED_LOCATIONS[0];
-      onChangeLocation(locInState);
-      setIsLocationModalOpen(false);
-      setSearchQuery('');
-    }
+  const pickSearchResult = (result: ReturnType<typeof searchLocations>[0]) => {
+    const exact = PRIMARY_MONITORED_LOCATIONS.find((l) => l.id === result.id);
+    const fallback = PRIMARY_MONITORED_LOCATIONS.find((l) => l.stateCode === result.stateCode) || PRIMARY_MONITORED_LOCATIONS[0];
+    onChangeLocation(exact || fallback);
+    setCityPickerOpen(false);
+    setQuery('');
   };
 
-  const isMoreActive = ['sensors', 'history', 'status', 'settings'].includes(activeTab);
+  const navItems: { id: MainTabType; label: string; icon: string; badge?: number }[] = [
+    { id: 'overview', label: 'Home', icon: '🏠' },
+    { id: 'map', label: 'Map', icon: '🗺️' },
+    { id: 'model3d', label: '3D Model', icon: '🧊' },
+    { id: 'alerts', label: 'Alerts', icon: '🔔', badge: activeAlertsCount },
+  ];
+
+  const isActive = (id: MainTabType) => {
+    if (id === 'overview') return activeTab === 'overview' || activeTab === 'sensors' || activeTab === 'earthwake';
+    if (id === 'alerts') return activeTab === 'alerts' || activeTab === 'history';
+    return activeTab === id;
+  };
 
   return (
     <>
-      <header className="ps-topbar">
-        <div className="ps-topbar-inner">
-          {/* Brand & Location Selector */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-            <div className="ps-brand" onClick={onReturnToLanding} title="PRE-SHIELD Home">
-              <div className="ps-brand-badge">🛡️</div>
-              <span className="ps-brand-title">PRE-SHIELD</span>
-            </div>
-
-            {/* Current Location Pill */}
+      <header className="sui-header">
+        <div className="sui-header-inner">
+          {/* Brand + City Switcher */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
             <button
               type="button"
-              className="ps-location-pill"
-              onClick={() => setIsLocationModalOpen(true)}
-              title="Click to change monitored location"
+              className="sui-brand"
+              onClick={onReturnToLanding}
+              title="All cities"
             >
-              <span className="ps-location-icon">📍</span>
-              <span>{currentLocation.name}, {currentLocation.state}</span>
-              <span className="ps-chevron">▼</span>
+              <span className="sui-brand-mark">🛡️</span>
+              <span className="sui-hide-mobile">PRE-SHIELD</span>
+            </button>
+
+            <button
+              type="button"
+              className="sui-city-btn"
+              onClick={() => setCityPickerOpen(true)}
+            >
+              <span>📍</span>
+              <span>{currentLocation.name}</span>
+              <span style={{ fontSize: 10, opacity: 0.6 }}>▼</span>
             </button>
           </div>
 
-          {/* Minimal Desktop Navigation */}
-          <nav className="ps-nav" aria-label="Main Navigation">
-            <button
-              type="button"
-              className={`ps-nav-link ${activeTab === 'overview' ? 'active' : ''}`}
-              onClick={() => onSelectTab('overview')}
-            >
-              Overview
-            </button>
-
-            <button
-              type="button"
-              className={`ps-nav-link ${activeTab === 'map' ? 'active' : ''}`}
-              onClick={() => onSelectTab('map')}
-            >
-              Map
-            </button>
-
-            <button
-              type="button"
-              className={`ps-nav-link ${activeTab === 'earthwake' ? 'active' : ''}`}
-              onClick={() => onSelectTab('earthwake')}
-            >
-              Earth Wake
-            </button>
-
-            <button
-              type="button"
-              className={`ps-nav-link ${activeTab === 'alerts' ? 'active' : ''}`}
-              onClick={() => onSelectTab('alerts')}
-            >
-              <span>Alerts</span>
-              {activeAlertsCount > 0 && (
-                <span className="ps-badge-counter">{activeAlertsCount}</span>
-              )}
-            </button>
-
-            {/* More Dropdown */}
-            <div className="ps-nav-more-wrap" ref={moreMenuRef} style={{ position: 'relative' }}>
+          {/* Simple 3-Tab Navigation */}
+          <nav className="sui-nav" aria-label="Main Navigation">
+            {navItems.map((item) => (
               <button
+                key={item.id}
                 type="button"
-                className={`ps-nav-link ${isMoreActive ? 'active' : ''}`}
-                onClick={() => setIsMoreMenuOpen(!isMoreMenuOpen)}
-                aria-expanded={isMoreMenuOpen}
+                className={`sui-nav-btn ${isActive(item.id) ? 'active' : ''}`}
+                onClick={() => onSelectTab(item.id)}
               >
-                <span>More</span>
-                <span style={{ fontSize: '10px', marginLeft: '2px' }}>▼</span>
+                <span>{item.label}</span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="sui-nav-count">{item.badge}</span>
+                )}
               </button>
-
-              {isMoreMenuOpen && (
-                <div
-                  className="ps-search-dropdown"
-                  style={{
-                    position: 'absolute',
-                    top: 'calc(100% + 6px)',
-                    right: 0,
-                    width: '180px',
-                    boxShadow: 'var(--shadow-dropdown)',
-                  }}
-                >
-                  <button
-                    type="button"
-                    className="ps-search-item"
-                    onClick={() => {
-                      onSelectTab('sensors');
-                      setIsMoreMenuOpen(false);
-                    }}
-                  >
-                    <span>📊 Sensors</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ps-search-item"
-                    onClick={() => {
-                      onSelectTab('history');
-                      setIsMoreMenuOpen(false);
-                    }}
-                  >
-                    <span>⏱ History</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ps-search-item"
-                    onClick={() => {
-                      onSelectTab('status');
-                      setIsMoreMenuOpen(false);
-                    }}
-                  >
-                    <span>⚡ System Status</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ps-search-item"
-                    onClick={() => {
-                      onSelectTab('settings');
-                      setIsMoreMenuOpen(false);
-                    }}
-                  >
-                    <span>⚙️ Settings</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            ))}
           </nav>
 
-          {/* Topbar Controls */}
-          <div className="ps-topbar-controls">
-            {/* Connection Indicator */}
-            <div
+          {/* Minimal Right Controls */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span
+              className="sui-hide-mobile"
               style={{
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
-                gap: '6px',
-                fontSize: '12px',
-                color: 'var(--text-muted)',
+                gap: 6,
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: 'var(--sui-text-muted)',
               }}
-              title={connected ? 'Live FastAPI Backend Connected' : 'Local Demonstration Mode Active'}
+              title={connected ? 'Live data connected' : 'Demo mode'}
             >
-              <span
-                style={{
-                  width: '8px',
-                  height: '8px',
-                  borderRadius: '50%',
-                  backgroundColor: connected ? 'var(--primary-emerald)' : 'var(--risk-watch)',
-                  display: 'inline-block',
-                }}
-              />
-              <span className="ps-hide-sm" style={{ fontWeight: 500 }}>
-                {connected ? 'Live' : 'Demo'}
-              </span>
-            </div>
+              <span className={`sui-status-dot ${connected ? 'live' : 'demo'}`} />
+              <span>{connected ? 'Live' : 'Demo'}</span>
+            </span>
 
-            {/* Theme Toggle */}
             <button
               type="button"
-              className="ps-btn-icon"
+              className="sui-icon-btn"
               onClick={onToggleTheme}
-              title={`Switch to ${currentTheme === 'light' ? 'Dark' : 'Light'} Mode`}
-              aria-label="Toggle Theme"
+              aria-label="Toggle theme"
+              title={currentTheme === 'light' ? 'Dark mode' : 'Light mode'}
             >
               {currentTheme === 'light' ? '🌙' : '☀️'}
             </button>
@@ -232,181 +129,138 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         </div>
       </header>
 
-      {/* Change Location Modal */}
-      {isLocationModalOpen && (
-        <div className="ps-modal-backdrop" onClick={() => setIsLocationModalOpen(false)}>
-          <div className="ps-modal-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-header">
-              <div>
-                <h3 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  Change Monitored Location
-                </h3>
-                <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-                  Current: 📍 {currentLocation.name}, {currentLocation.state}
-                </p>
-              </div>
+      {/* City Picker Modal */}
+      {cityPickerOpen && (
+        <div className="sui-backdrop" onClick={() => setCityPickerOpen(false)}>
+          <div className="sui-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="sui-modal-head">
+              <strong style={{ fontSize: 18 }}>Pick a city</strong>
               <button
                 type="button"
-                style={{ color: 'var(--text-muted)', fontSize: '18px', padding: '4px' }}
-                onClick={() => setIsLocationModalOpen(false)}
+                className="sui-icon-btn"
+                onClick={() => setCityPickerOpen(false)}
+                aria-label="Close"
               >
                 ✕
               </button>
             </div>
 
-            <div className="ps-modal-body">
-              {/* Search box inside modal */}
-              <div className="ps-search-input-box" style={{ marginBottom: '16px' }}>
-                <span className="ps-search-icon">🔍</span>
+            <div className="sui-modal-body">
+              <div className="sui-search-box" style={{ boxShadow: 'none' }}>
+                <span>🔍</span>
                 <input
                   type="text"
-                  className="ps-search-input"
-                  placeholder="Search city, district, or state..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="sui-search-input"
+                  placeholder="Search city or state..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
                   autoFocus
                 />
+                {query && (
+                  <button
+                    type="button"
+                    style={{ background: 'none', border: 'none', color: 'var(--sui-text-muted)', cursor: 'pointer' }}
+                    onClick={() => setQuery('')}
+                  >
+                    ✕
+                  </button>
+                )}
               </div>
 
-              {/* Autocomplete Results if typing */}
-              {searchQuery && searchResults.length > 0 && (
-                <div style={{ marginBottom: '20px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '8px' }}>
-                    SEARCH RESULTS
-                  </div>
-                  {searchResults.map((r) => (
-                    <button
-                      key={r.id}
-                      type="button"
-                      className="ps-search-item"
-                      style={{ borderRadius: 'var(--radius-sm)', marginBottom: '4px' }}
-                      onClick={() => handleSelectSearchResult(r)}
-                    >
-                      <div className="ps-search-item-left">
-                        <span>📍</span>
-                        <div style={{ textAlign: 'left' }}>
-                          <div className="ps-search-item-title">{r.label}</div>
-                          <div className="ps-search-item-subtitle">{r.sublabel}</div>
+              {query.trim() ? (
+                <div style={{ display: 'flex', flexDirection: 'column', border: '1px solid var(--sui-border)', borderRadius: 'var(--sui-radius-md)', overflow: 'hidden' }}>
+                  {results.length === 0 ? (
+                    <div style={{ padding: 18, textAlign: 'center', fontSize: 14, color: 'var(--sui-text-muted)' }}>
+                      No city found
+                    </div>
+                  ) : (
+                    results.slice(0, 8).map((r) => {
+                      const meta = LEVEL_META[normalizeLevel(r.risk)];
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          className="sui-search-option"
+                          onClick={() => pickSearchResult(r)}
+                        >
+                          <div>
+                            <div style={{ fontWeight: 600 }}>{r.label}</div>
+                            <div style={{ fontSize: 12, color: 'var(--sui-text-muted)' }}>{r.sublabel}</div>
+                          </div>
+                          <span className={`sui-pill ${meta.level}`}>{meta.shortLabel}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              ) : (
+                <div className="sui-city-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)', marginBottom: 0 }}>
+                  {PRIMARY_MONITORED_LOCATIONS.slice(0, 8).map((loc) => {
+                    const meta = LEVEL_META[normalizeLevel(loc.risk)];
+                    const selected = loc.id === currentLocation.id;
+                    return (
+                      <button
+                        key={loc.id}
+                        type="button"
+                        className="sui-city-card"
+                        style={selected ? { borderColor: 'var(--sui-accent)', background: 'var(--sui-accent-soft)' } : undefined}
+                        onClick={() => {
+                          onChangeLocation(loc);
+                          setCityPickerOpen(false);
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <span className="sui-city-card-name">{loc.name}</span>
+                          <span className={`sui-pill ${meta.level}`} style={{ fontSize: 11 }}>{meta.shortLabel}</span>
                         </div>
-                      </div>
-                      <span className="ps-trend-pill" style={{ fontSize: '11px' }}>
-                        Select →
-                      </span>
-                    </button>
-                  ))}
+                        <span className="sui-city-card-state">{loc.state}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
-              {/* Quick Regional Choices */}
-              <div style={{ marginBottom: '20px' }}>
-                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '8px' }}>
-                  POPULAR MONITORED STATIONS
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-                  {PRIMARY_MONITORED_LOCATIONS.slice(0, 8).map((loc) => (
-                    <button
-                      key={loc.id}
-                      type="button"
-                      className="ps-btn ps-btn-secondary"
-                      style={{
-                        justifyContent: 'flex-start',
-                        padding: '10px 12px',
-                        fontSize: '13px',
-                        borderColor: loc.id === currentLocation.id ? 'var(--primary-emerald)' : 'var(--border-subtle)',
-                        backgroundColor: loc.id === currentLocation.id ? 'var(--primary-emerald-light)' : 'transparent',
-                      }}
-                      onClick={() => {
-                        onChangeLocation(loc);
-                        setIsLocationModalOpen(false);
-                      }}
-                    >
-                      <span>📍</span>
-                      <span style={{ fontWeight: 600 }}>{loc.name}</span>
-                      <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginLeft: 'auto' }}>
-                        {loc.stateCode}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Return to India Map link */}
-              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '16px', textAlign: 'center' }}>
-                <button
-                  type="button"
-                  className="ps-btn ps-btn-text"
-                  onClick={() => {
-                    setIsLocationModalOpen(false);
-                    onReturnToLanding();
-                  }}
-                >
-                  ← Select on India Map
-                </button>
-              </div>
+              <button
+                type="button"
+                className="sui-btn sui-btn-soft"
+                onClick={() => {
+                  setCityPickerOpen(false);
+                  onReturnToLanding();
+                }}
+              >
+                ← View all cities on map
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="ps-mobile-nav" aria-label="Mobile Navigation">
-        <button
-          type="button"
-          className={`ps-mobile-nav-item ${activeTab === 'overview' ? 'active' : ''}`}
-          onClick={() => onSelectTab('overview')}
-        >
-          <span className="ps-mobile-nav-icon">🏠</span>
-          <span>Home</span>
-        </button>
-
-        <button
-          type="button"
-          className={`ps-mobile-nav-item ${activeTab === 'map' ? 'active' : ''}`}
-          onClick={() => onSelectTab('map')}
-        >
-          <span className="ps-mobile-nav-icon">🗺️</span>
-          <span>Map</span>
-        </button>
-
-        <button
-          type="button"
-          className={`ps-mobile-nav-item ${activeTab === 'earthwake' ? 'active' : ''}`}
-          onClick={() => onSelectTab('earthwake')}
-        >
-          <span className="ps-mobile-nav-icon">⚡</span>
-          <span>Earth Wake</span>
-        </button>
-
-        <button
-          type="button"
-          className={`ps-mobile-nav-item ${activeTab === 'alerts' ? 'active' : ''}`}
-          onClick={() => onSelectTab('alerts')}
-        >
-          <span className="ps-mobile-nav-icon">🔔</span>
-          <span>Alerts</span>
-          {activeAlertsCount > 0 && (
-            <span
-              style={{
-                position: 'absolute',
-                top: '4px',
-                right: '10px',
-                width: '6px',
-                height: '6px',
-                borderRadius: '50%',
-                backgroundColor: 'var(--risk-warning)',
-              }}
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
-          className={`ps-mobile-nav-item ${isMoreActive ? 'active' : ''}`}
-          onClick={() => onSelectTab('sensors')}
-        >
-          <span className="ps-mobile-nav-icon">⋯</span>
-          <span>More</span>
-        </button>
+      {/* Mobile Bottom Nav */}
+      <nav className="sui-bottom-nav" aria-label="Mobile Navigation">
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`sui-bottom-btn ${isActive(item.id) ? 'active' : ''}`}
+            onClick={() => onSelectTab(item.id)}
+          >
+            <span style={{ fontSize: 20 }}>{item.icon}</span>
+            <span>{item.label}</span>
+            {item.badge !== undefined && item.badge > 0 && (
+              <span
+                style={{
+                  position: 'absolute',
+                  top: 4,
+                  right: '26%',
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: 'var(--sui-critical)',
+                }}
+              />
+            )}
+          </button>
+        ))}
       </nav>
     </>
   );

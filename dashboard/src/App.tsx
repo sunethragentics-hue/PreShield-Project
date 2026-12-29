@@ -7,6 +7,7 @@ import {
   OverviewPage,
   EarthWakePage,
   RegionalMapPage,
+  Sensor3DPage,
   AlertsPage,
   SensorsPage,
   SimplifiedHistoryPage,
@@ -22,10 +23,9 @@ import {
 } from './data/indiaLocations';
 
 export const App: React.FC = () => {
-  // Theme state: Default Light (per prompt requirement)
   const [currentTheme, setCurrentTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('preshield_theme');
-    return (saved === 'dark' || saved === 'light') ? saved : 'light';
+    return saved === 'dark' || saved === 'light' ? saved : 'light';
   });
 
   useEffect(() => {
@@ -37,19 +37,11 @@ export const App: React.FC = () => {
     setCurrentTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   };
 
-  // High-level application view: 'landing' (Location Selection) | 'app' (Location Dashboard)
   const [currentView, setCurrentView] = useState<'landing' | 'app'>('landing');
-
-  // Currently selected location: Default to Mysuru, Karnataka
   const [currentLocation, setCurrentLocation] = useState<LocationItem>(PRIMARY_MONITORED_LOCATIONS[0]);
-
-  // Dashboard active tab
   const [activeTab, setActiveTab] = useState<MainTabType>('overview');
-
-  // Selected sensor for deep view
   const [selectedSensorKey, setSelectedSensorKey] = useState<string>('rainfall');
 
-  // Hook connecting to FastAPI Backend & demonstration data adapter
   const {
     connected,
     loading,
@@ -65,8 +57,6 @@ export const App: React.FC = () => {
     activeEvents,
     historyEvents,
     triggerDisasterDemo,
-
-    // Simulation controls
     simDisasterType,
     setSimDisasterType,
     simLocationId,
@@ -82,7 +72,6 @@ export const App: React.FC = () => {
     applyCustomScenario,
   } = useDisasterData();
 
-  // Sync selected location ID with backend adapter and simulator target
   useEffect(() => {
     if (currentLocation.id) {
       if (currentLocation.id !== selectedLocationId) {
@@ -94,7 +83,6 @@ export const App: React.FC = () => {
     }
   }, [currentLocation, selectedLocationId, setSelectedLocationId, simLocationId, setSimLocationId]);
 
-  // Handler when selecting a city/district location
   const handleSelectLocation = (loc: LocationItem) => {
     setCurrentLocation(loc);
     setSelectedLocationId(loc.id);
@@ -103,7 +91,6 @@ export const App: React.FC = () => {
     setActiveTab('overview');
   };
 
-  // Handler when selecting a state from India map
   const handleSelectState = (state: StateGeoInfo) => {
     const primaryLoc = getPrimaryLocationForState(state.code);
     setCurrentLocation(primaryLoc);
@@ -113,20 +100,15 @@ export const App: React.FC = () => {
     setActiveTab('overview');
   };
 
-  // Handler when user clicks on a sensor card from Overview
   const handleOpenSensorDetails = (sensorKey?: string) => {
-    if (sensorKey) {
-      setSelectedSensorKey(sensorKey);
-    }
+    if (sensorKey) setSelectedSensorKey(sensorKey);
     setActiveTab('sensors');
   };
 
-  // Return to India Map landing page
   const handleReturnToLanding = () => {
     setCurrentView('landing');
   };
 
-  // 1. LANDING PAGE VIEW (Extremely clean, purpose: SELECT A LOCATION)
   if (currentView === 'landing') {
     return (
       <LandingPage
@@ -138,10 +120,8 @@ export const App: React.FC = () => {
     );
   }
 
-  // 2. DASHBOARD VIEW (Once a location is selected, the entire application uses that location)
   return (
-    <div className="ps-app">
-      {/* Clean Top Header & Navigation */}
+    <div className="sui-shell">
       <AppHeader
         currentLocation={currentLocation}
         activeTab={activeTab}
@@ -154,9 +134,7 @@ export const App: React.FC = () => {
         connected={connected}
       />
 
-      {/* Main Content Area */}
       <main style={{ flex: 1 }}>
-        {/* OVERVIEW TAB: What is happening? Why? What next? What to do? */}
         {activeTab === 'overview' && (
           <OverviewPage
             locationItem={currentLocation}
@@ -180,21 +158,28 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* MAP TAB: Regional Geospatial View */}
         {activeTab === 'map' && (
           <RegionalMapPage
             currentLocation={currentLocation}
             locations={locations}
-            onSelectAndNavigate={(locItem) => {
-              setCurrentLocation(locItem);
-              setSelectedLocationId(locItem.id);
-              setActiveTab('overview');
-            }}
+            onSelectAndNavigate={handleSelectLocation}
             onChangeLocationClick={handleReturnToLanding}
           />
         )}
 
-        {/* EARTH WAKE TAB: Visual, simple seismic & subsurface activity */}
+        {activeTab === 'model3d' && (
+          <Sensor3DPage currentTheme={currentTheme} />
+        )}
+
+        {activeTab === 'alerts' && (
+          <AlertsPage
+            currentLocation={currentLocation}
+            activeEvents={activeEvents}
+            historyEvents={historyEvents}
+            onChangeLocationClick={handleReturnToLanding}
+          />
+        )}
+
         {activeTab === 'earthwake' && (
           <EarthWakePage
             locationItem={currentLocation}
@@ -203,16 +188,6 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* ALERTS TAB: Active and historical advisories */}
-        {activeTab === 'alerts' && (
-          <AlertsPage
-            currentLocation={currentLocation}
-            activeEvents={activeEvents}
-            onChangeLocationClick={handleReturnToLanding}
-          />
-        )}
-
-        {/* SENSORS TAB (under More): Detailed curves, stats & technical details */}
         {activeTab === 'sensors' && (
           <SensorsPage
             currentLocation={currentLocation}
@@ -222,7 +197,6 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* HISTORY TAB (under More): Event log timeline */}
         {activeTab === 'history' && (
           <SimplifiedHistoryPage
             currentLocation={currentLocation}
@@ -231,7 +205,6 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* SYSTEM STATUS TAB (under More): Infrastructure health & developer sandbox */}
         {activeTab === 'status' && (
           <SystemStatusPage
             currentLocation={currentLocation}
@@ -244,7 +217,6 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* SETTINGS TAB (under More): App preferences */}
         {activeTab === 'settings' && (
           <SettingsPage
             currentLocation={currentLocation}
@@ -257,16 +229,9 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Clean Footer */}
-      <footer className="ps-footer">
-        <div className="ps-footer-inner">
-          <div>
-            <strong>PRE-SHIELD</strong> • Early environmental hazard &amp; predictive action system
-          </div>
-          <div>
-            📍 {currentLocation.name}, {currentLocation.state} • {lastUpdated ? `Synced ${lastUpdated.toLocaleTimeString()}` : 'Live'}
-          </div>
-        </div>
+      <footer className="sui-footer">
+        PRE-SHIELD • {currentLocation.name}, {currentLocation.state}
+        {lastUpdated ? ` • Updated ${lastUpdated.toLocaleTimeString()}` : ''}
       </footer>
     </div>
   );

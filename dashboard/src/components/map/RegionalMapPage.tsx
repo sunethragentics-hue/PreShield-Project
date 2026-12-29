@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import type { LocationItem } from '../../data/indiaLocations';
 import { PRIMARY_MONITORED_LOCATIONS } from '../../data/indiaLocations';
 import type { MonitoredLocation } from '../../types/dashboard';
+import { LEVEL_META, normalizeLevel } from '../../utils/simpleStatus';
 
 export interface RegionalMapPageProps {
   currentLocation: LocationItem;
@@ -14,202 +15,138 @@ export interface RegionalMapPageProps {
 
 export const RegionalMapPage: React.FC<RegionalMapPageProps> = ({
   currentLocation,
-  locations: _locations,
+  locations,
   onSelectAndNavigate,
-  onChangeLocationClick,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const leafletMapRef = useRef<L.Map | null>(null);
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
+  const initialCenterRef = useRef<[number, number]>([currentLocation.latitude, currentLocation.longitude]);
 
-  const [severityFilter, setSeverityFilter] = useState<string>('ALL');
-  const [activePopupLoc, setActivePopupLoc] = useState<LocationItem | null>(currentLocation);
+  const [filter, setFilter] = useState<'all' | 'safe' | 'watch' | 'warning' | 'critical'>('all');
+  const [picked, setPicked] = useState<LocationItem>(currentLocation);
 
-  const getMarkerColor = (risk: string) => {
-    switch (risk) {
-      case 'CRITICAL': return '#ef4444';
-      case 'WARNING': return '#f97316';
-      case 'WATCH': return '#f59e0b';
-      case 'SAFE':
-      default: return '#10b981';
-    }
-  };
-
-  // Initialize or re-center Leaflet Map
   useEffect(() => {
-    if (!mapContainerRef.current) return;
+    if (!mapContainerRef.current || leafletMapRef.current) return;
 
-    if (!leafletMapRef.current) {
-      const map = L.map(mapContainerRef.current, {
-        center: [currentLocation.latitude, currentLocation.longitude],
-        zoom: 7,
-        zoomControl: true,
-      });
+    const map = L.map(mapContainerRef.current, {
+      center: initialCenterRef.current,
+      zoom: 6,
+      zoomControl: true,
+      attributionControl: false,
+    });
 
-      // Warm, clean CartoDB Voyager / Positron tiles for environmental calm look
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-        attribution: '&copy; CartoDB &mdash; Environmental Hazard Grid',
-        maxZoom: 18,
-      }).addTo(map);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 18,
+    }).addTo(map);
 
-      const markersGroup = L.layerGroup().addTo(map);
-      markersGroupRef.current = markersGroup;
-      leafletMapRef.current = map;
-    } else {
-      leafletMapRef.current.flyTo([currentLocation.latitude, currentLocation.longitude], 8, {
-        duration: 1.0,
-      });
-    }
+    markersGroupRef.current = L.layerGroup().addTo(map);
+    leafletMapRef.current = map;
+
+    return () => {
+      map.remove();
+      leafletMapRef.current = null;
+      markersGroupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!leafletMapRef.current) return;
+    leafletMapRef.current.flyTo([currentLocation.latitude, currentLocation.longitude], 7, { duration: 0.7 });
   }, [currentLocation]);
 
-  // Update Markers when filter changes
   useEffect(() => {
     if (!leafletMapRef.current || !markersGroupRef.current) return;
     markersGroupRef.current.clearLayers();
 
-    const displayLocations = PRIMARY_MONITORED_LOCATIONS.filter((loc) => {
-      if (severityFilter === 'ALL') return true;
-      return loc.risk === severityFilter;
-    });
-
-    displayLocations.forEach((loc) => {
-      const color = getMarkerColor(loc.risk);
-      const isSelected = loc.id === currentLocation.id;
-
-      const markerHtml = `
-        <div style="
-          width: ${isSelected ? '26px' : '20px'};
-          height: ${isSelected ? '26px' : '20px'};
-          background-color: ${color};
-          border: 2.5px solid #ffffff;
-          border-radius: 50%;
-          box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          cursor: pointer;
-          transition: transform 0.15s ease;
-        ">
-        </div>
-      `;
+    PRIMARY_MONITORED_LOCATIONS.forEach((loc) => {
+      const match = locations.find((m) => m.id === loc.id);
+      const level = normalizeLevel(match?.severity || loc.risk);
+      if (filter !== 'all' && level !== filter) return;
+      const meta = LEVEL_META[level];
+      const isSelected = loc.id === picked.id;
 
       const icon = L.divIcon({
-        html: markerHtml,
-        className: 'ps-custom-map-pin',
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
+        className: 'sui-map-dot-icon',
+        html: `<div style="
+          width: ${isSelected ? '24px' : '18px'};
+          height: ${isSelected ? '24px' : '18px'};
+          border-radius: 50%;
+          background: ${meta.color};
+          border: 3px solid #ffffff;
+          box-shadow: 0 2px 10px rgba(0,0,0,0.32);
+          cursor: pointer;
+        "></div>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
       });
 
-      const marker = L.marker([loc.latitude, loc.longitude], { icon });
+      const marker = L.marker([loc.latitude, loc.longitude], { icon }).addTo(markersGroupRef.current!);
+      marker.bindTooltip(`${loc.name} · ${meta.shortLabel}`, { direction: 'top', offset: [0, -10] });
       marker.on('click', () => {
-        setActivePopupLoc(loc);
-        leafletMapRef.current?.flyTo([loc.latitude, loc.longitude], 8, { duration: 0.8 });
+        setPicked(loc);
+        leafletMapRef.current?.flyTo([loc.latitude, loc.longitude], 8, { duration: 0.6 });
       });
-
-      marker.addTo(markersGroupRef.current!);
     });
-  }, [severityFilter, currentLocation]);
+  }, [filter, picked, locations]);
+
+  const pickedMatch = locations.find((m) => m.id === picked.id);
+  const pickedLevel = normalizeLevel(pickedMatch?.severity || picked.risk);
+  const pickedMeta = LEVEL_META[pickedLevel];
 
   return (
-    <div className="ps-main-container">
-      {/* Header */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: '16px',
-          flexWrap: 'wrap',
-          gap: '12px',
-        }}
-      >
-        <div>
-          <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--primary-emerald)', letterSpacing: '0.08em' }}>
-            REGIONAL HAZARD OVERVIEW
-          </div>
-          <h1 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--text-primary)', letterSpacing: '-0.02em' }}>
-            Interactive Risk Map
-          </h1>
-        </div>
+    <div className="sui-container">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+        <h1 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em' }}>Safety Map</h1>
 
-        <button
-          type="button"
-          className="ps-location-pill"
-          onClick={onChangeLocationClick}
-        >
-          <span className="ps-location-icon">📍</span>
-          <span>{currentLocation.name}, {currentLocation.state}</span>
-          <span className="ps-chevron">▼</span>
-        </button>
-      </div>
-
-      {/* Filter Row */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px', flexWrap: 'wrap' }}>
-        <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Show:</span>
-        {['ALL', 'SAFE', 'WATCH', 'WARNING'].map((f) => (
-          <button
-            key={f}
-            type="button"
-            className={`ps-quick-pill ${severityFilter === f ? 'active' : ''}`}
-            style={severityFilter === f ? { backgroundColor: 'var(--primary-emerald)', color: '#fff' } : {}}
-            onClick={() => setSeverityFilter(f)}
-          >
-            {f === 'ALL' ? 'All Stations' : f === 'SAFE' ? '🟢 Safe' : f === 'WATCH' ? '🟡 Watch' : '🟠 Warning'}
-          </button>
-        ))}
-      </div>
-
-      {/* Map View & Floating Selection Panel */}
-      <div style={{ position: 'relative', width: '100%', height: '520px', borderRadius: 'var(--radius-xl)', overflow: 'hidden', border: '1px solid var(--border-card)' }}>
-        <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
-
-        {/* Selected Location Overlay Panel */}
-        {activePopupLoc && (
-          <div
-            style={{
-              position: 'absolute',
-              bottom: '20px',
-              left: '20px',
-              maxWidth: '340px',
-              width: 'calc(100% - 40px)',
-              backgroundColor: 'var(--bg-card)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 'var(--radius-lg)',
-              padding: '16px',
-              boxShadow: 'var(--shadow-dropdown)',
-              zIndex: 1000,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                📍 {activePopupLoc.name}
-              </div>
-              <span
-                className="ps-trend-pill"
-                style={{
-                  backgroundColor: activePopupLoc.risk === 'SAFE' ? 'var(--risk-safe-bg)' : 'var(--risk-watch-bg)',
-                  color: activePopupLoc.risk === 'SAFE' ? 'var(--risk-safe-text)' : 'var(--risk-watch-text)',
-                  fontSize: '11px',
-                }}
-              >
-                {activePopupLoc.risk === 'SAFE' ? '🟢 Safe' : '🟡 Watch'}
-              </span>
-            </div>
-
-            <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginBottom: '12px' }}>
-              {activePopupLoc.state} • Rainfall: {activePopupLoc.rainfall} mm • Water Level: {activePopupLoc.waterLevel} m
-            </div>
-
+        <div className="sui-seg-group">
+          {([
+            ['all', 'All'],
+            ['safe', '🟢 Safe'],
+            ['watch', '🟡 Watch'],
+            ['warning', '🟠 Warning'],
+            ['critical', '🔴 Danger'],
+          ] as const).map(([key, label]) => (
             <button
+              key={key}
               type="button"
-              className="ps-btn ps-btn-primary"
-              style={{ width: '100%', padding: '8px 14px', fontSize: '13px' }}
-              onClick={() => onSelectAndNavigate(activePopupLoc)}
+              className={`sui-seg-btn ${filter === key ? 'active' : ''}`}
+              onClick={() => setFilter(key)}
             >
-              Go to Overview →
+              {label}
             </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="sui-map-card">
+        <div ref={mapContainerRef} className="sui-map-canvas" />
+
+        <div className="sui-map-overlay-card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+            <strong style={{ fontSize: 17 }}>📍 {picked.name}</strong>
+            <span className={`sui-pill ${pickedLevel}`}>{pickedMeta.shortLabel}</span>
           </div>
-        )}
+
+          <div style={{ fontSize: 13, color: 'var(--sui-text-soft)', marginBottom: 12 }}>
+            {picked.state}
+          </div>
+
+          <div style={{ display: 'flex', gap: 10, fontSize: 13, fontWeight: 600, marginBottom: 14, color: 'var(--sui-text)' }}>
+            <span>🌧️ {picked.rainfall}mm</span>
+            <span>💧 {picked.waterLevel}m</span>
+            <span>🌱 {picked.soilMoisture}%</span>
+          </div>
+
+          <button
+            type="button"
+            className="sui-btn sui-btn-primary"
+            style={{ width: '100%' }}
+            onClick={() => onSelectAndNavigate(picked)}
+          >
+            Open {picked.name} →
+          </button>
+        </div>
       </div>
     </div>
   );
